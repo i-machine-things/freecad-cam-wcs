@@ -379,7 +379,7 @@ def _post(m):
                     job=getattr(self, "_job", None),
                     operation=item.source,
                 )
-            return word.upper()
+            return model.normal_word(word)
 
         return _plane_fixture_of
 

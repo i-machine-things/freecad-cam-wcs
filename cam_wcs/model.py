@@ -181,6 +181,12 @@ def tool_axis_in_wcs(obj, tool_axis):
     return None if axis.isEqual(Z, TILT_TOLERANCE) else axis
 
 
+def normal_word(word):
+    """A work offset as written: upper case, one space before a P number ("G54.1 P3")."""
+    word = " ".join((word or "").upper().replace("P", " P").split())
+    return word
+
+
 def _fixture(plane):
     value = (getattr(plane, "Fixture", "") or "").strip() if plane is not None else ""
     return value or None
@@ -194,8 +200,8 @@ def home_offsets(job, wcs):
     """The work offsets whose zero is the WCS origin: the WCS's own Fixture, and the job's
     work offsets, which FreeCAD selects before each repetition of the program and follows
     with a move to the clearance height, measured from the WCS."""
-    words = [_fixture(wcs).upper()] if _fixture(wcs) else []
-    return words + [f.upper() for f in job.Fixtures if f.upper() not in words]
+    words = [normal_word(_fixture(wcs))] if _fixture(wcs) else []
+    return words + [normal_word(f) for f in job.Fixtures if normal_word(f) not in words]
 
 
 def post_frame(job, wcs, source, rotary, legacy=False):
@@ -229,7 +235,7 @@ def post_frame(job, wcs, source, rotary, legacy=False):
                 return rel, None, _fixture(wcs)
             # indexed from its own origin, under its own work offset
             home = home_offsets(job, wcs)
-            if fixture.upper() in home and rel.Base.Length > ORIGIN_TOLERANCE:
+            if normal_word(fixture) in home and rel.Base.Length > ORIGIN_TOLERANCE:
                 raise Refusal(
                     "%s indexes from the origin of work plane %s, %s from the WCS origin, but "
                     "%s's Fixture %s has the WCS origin as its zero (the job's work offsets: %s). "
@@ -281,7 +287,7 @@ def post_frame(job, wcs, source, rotary, legacy=False):
             "for it: set %s's Fixture to one the job does not use for its WCS (%s), such as %s."
             % (label, plane.Label, where, plane.Label, ", ".join(used) or "none", _next_fixture(used))
         )
-    if fixture.upper() in used:
+    if normal_word(fixture) in used:
         raise Refusal(
             "%s posts from the origin of work plane %s, %s, but %s's Fixture %s has the WCS "
             "origin as its zero (the job's work offsets: %s). Give %s a Fixture of its own, "
@@ -297,13 +303,13 @@ def _legacy_fixture(job, label, plane, word):
     Fixture the WCS (or the operation's plane) names must be the job's one work offset."""
     if word is None:
         return
-    fixtures = [f.upper() for f in job.Fixtures]
-    if fixtures != [word.upper()]:
+    fixtures = [normal_word(f) for f in job.Fixtures]
+    if fixtures != [normal_word(word)]:
         raise Refusal(
             "%s runs under %s, the Fixture of work plane %s, and a legacy post-processor can only "
             "use the job's own work offsets (%s). Set the job's work coordinate system to %s alone "
             "(Job editor, Output tab), or use a post-processor of the current kind."
-            % (label, word.upper(), plane.Label, ", ".join(fixtures) or "none", word.upper())
+            % (label, normal_word(word), plane.Label, ", ".join(fixtures) or "none", normal_word(word))
         )
 
 
@@ -317,7 +323,7 @@ def own_origin(job, wcs, source):
     if plane is None or plane == wcs or _fixture(plane) is None:
         return None
     rel = relative(wcs, getattr(source, "Placement", None) or FreeCAD.Placement())
-    return _fixture(plane).upper(), rel.Base, plane.Label
+    return normal_word(_fixture(plane)), rel.Base, plane.Label
 
 
 def _next_fixture(used):
