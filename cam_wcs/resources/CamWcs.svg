@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+  <!-- CAM WCS: a part with a work coordinate system on its corner -->
+  <polygon points="32,20 54,31 32,42 10,31" fill="#dfe5ea" stroke="#3c454e" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="10,31 32,42 32,62 10,51" fill="#a7b1bb" stroke="#3c454e" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="32,42 54,31 54,51 32,62" fill="#87939f" stroke="#3c454e" stroke-width="2" stroke-linejoin="round"/>
+  <line x1="32" y1="42" x2="32" y2="12" stroke="#1565d8" stroke-width="5" stroke-linecap="round"/>
+  <line x1="32" y1="42" x2="50" y2="51" stroke="#d32f2f" stroke-width="5" stroke-linecap="round"/>
+  <line x1="32" y1="42" x2="14" y2="51" stroke="#2e9a48" stroke-width="5" stroke-linecap="round"/>
+  <polygon points="32,1 25,13 39,13" fill="#1565d8"/>
+  <polygon points="60,56 46,56 53,45" fill="#d32f2f"/>
+  <polygon points="4,56 11,45 18,56" fill="#2e9a48"/>
+  <circle cx="32" cy="42" r="4.5" fill="#ffffff" stroke="#1f252b" stroke-width="2.5"/>
+</svg>

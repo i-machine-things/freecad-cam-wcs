@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>CAM WCS</name>
+  <description>Mastercam-style work coordinate systems for the CAM workbench: make one of a job's work planes its WCS and the part stays where it is. Op1 and Op2 of a part become two jobs on the same model, each posted from its own program zero.</description>
+  <version>0.1.0</version>
+  <date>2026-11-28</date>
+  <freecadmin>26.3.0</freecadmin>
+  <maintainer email="allann2020@gmail.com">Allan Noble</maintainer>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <url type="repository" branch="main">https://github.com/i-machine-things/freecad-cam-wcs</url>
+  <icon>cam_wcs/resources/CamWcs.svg</icon>
+  <tag>CAM</tag>
+  <tag>WCS</tag>
+  <tag>work offset</tag>
+  <tag>setup</tag>
+  <content>
+    <other>
+      <name>CAM WCS</name>
+      <description>Work coordinate systems for CAM jobs, set on the job's own work planes</description>
+      <subdirectory>./</subdirectory>
+    </other>
+  </content>
+</package>
