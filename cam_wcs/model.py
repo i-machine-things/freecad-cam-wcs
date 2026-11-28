@@ -191,16 +191,19 @@ def _length(value):
     return FreeCAD.Units.Quantity(value, FreeCAD.Units.Length).UserString
 
 
-def post_frame(job, wcs, source, rotary, legacy=False, own_zeros=False):
+def post_frame(job, wcs, source, legacy=False, machine=None):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
+    Every plane of the job is on a work offset of its own, which holds the rotary's position
+    and the plane's zero, set at the machine: the program never positions the rotary (it
+    writes B0 with each work offset) and does no center-of-rotation math.
+
     Returns (shown, turn, fixture):
-      shown   the Placement the post is to read for it: none (identity) for a work plane
-              parallel to the WCS, which posts from its own origin as plain 3-axis code, and
-              its placement relative to the WCS for a tilted one, which a rotary machine
-              reaches from the WCS;
-      turn    for a parallel plane whose X is turned from the WCS's: the turn that brings
-              its path into the WCS's axes about its own origin, else None;
+      shown   the Placement the post is to read for it: none (identity), always; its path is
+              written from its own plane's zero;
+      turn    the turn about Z that brings its path into the machine's axes about its own
+              origin: a parallel plane's turned X, or a turned plane's X as the rotary leaves
+              it; else None;
       fixture the WCS's Fixture for an operation that shares the WCS origin but whose own
               plane names none, else None (the plane's own, or the Job's, applies).
     Raises Refusal when the operation cannot be posted in this job as it is set up."""
@@ -212,26 +215,31 @@ def post_frame(job, wcs, source, rotary, legacy=False, own_zeros=False):
     rel = relative(wcs, placement)
 
     if not is_parallel(rel):
-        if rotary and not legacy:
-            if own_zeros and _fixture(plane):
-                # DWO: a work offset of its own, set with the rotaries at 0 at the plane's
-                # origin; the control moves that zero about its center of rotation with the
-                # index. The path: from that zero, in the machine's axes after the index (the
-                # plane's own frame, its X turned into the machine's)
-                return FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation), None, None
-            # indexed under the WCS's work offset: from the WCS's zero, which the control moves
-            return rel, None, None if _fixture(plane) else _fixture(wcs)
         if plane is None:
             raise Refusal(
-                "%s has no work plane, so it is in the document's XY, which is tilted to %s's "
+                "%s has no work plane, so it is in the document's XY, which is turned from %s's "
                 "WCS %s. Set its Work Plane to %s." % (label, job.Label, wcs.Label, wcs.Label)
             )
-        machine = "a legacy post-processor" if legacy else "a machine without rotary axes"
-        raise Refusal(
-            "%s is on work plane %s, which is tilted to %s's WCS %s. With %s every operation "
-            "must be on the WCS or on a work plane parallel to it."
-            % (label, plane.Label, job.Label, wcs.Label, machine)
-        )
+        if legacy:
+            raise Refusal(
+                "%s is on work plane %s, turned from %s's WCS %s, and a legacy post-processor "
+                "cannot select the work offset that holds its rotary position. Use a "
+                "post-processor of the current kind." % (label, plane.Label, job.Label, wcs.Label)
+            )
+        if _fixture(plane) is None:
+            raise Refusal(
+                "%s is on work plane %s, turned from %s's WCS %s. Each plane needs a work offset of "
+                "its own, which holds its rotary position: give %s one, such as %s (Job editor, "
+                "Workplan tab)." % (label, plane.Label, job.Label, wcs.Label, plane.Label, next_fixture(job))
+            )
+        letter, axis = index_axis_of(job, machine, rel)
+        turn = index_turn(rel, axis)
+        if turn is False:
+            raise Refusal(
+                "%s is on work plane %s, which the %s axis cannot turn to face the tool."
+                % (label, plane.Label, letter)
+            )
+        return FreeCAD.Placement(), turn, None
 
     turn = FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation)
     turn = None if turn.isIdentity(1e-9) else turn
@@ -270,6 +278,61 @@ def post_frame(job, wcs, source, rotary, legacy=False, own_zeros=False):
             % (label, plane.Label, where, plane.Label, fixture, plane.Label, _next_fixture(used))
         )
     return FreeCAD.Placement(), turn, None
+
+
+def index_axis_of(job, machine=None, rel=None):
+    """(letter, axis in the WCS) of the rotary job indexes with: the machine's one rotary
+    axis if it has one; else how the plane (rel) turns, about X an A axis, about Y a B axis;
+    else the job's default (index_axis)."""
+    axes = list((getattr(machine, "rotary_axes", None) or {}).values())
+    if len(axes) == 1:
+        v = FreeCAD.Vector(axes[0].rotation_vector)
+        if v.Length > 1e-9:
+            return axes[0].name, v.normalize()
+    if rel is not None:
+        axis = rel.Rotation.Axis
+        for letter, name in (("A", "X"), ("B", "Y")):
+            if axis.isEqual(AXES[name], 1e-6) or axis.isEqual(-AXES[name], 1e-6):
+                return letter, AXES[name]
+    name = index_axis(job)
+    return ("A" if name == "X" else "B"), AXES[name]
+
+
+def index_letter(job, machine=None):
+    """The rotary word an index line writes (B in G0 G55 B0), or None for a job that does
+    not index: no rotary on the machine and no plane turned from the WCS."""
+    axes = list((getattr(machine, "rotary_axes", None) or {}).values())
+    if len(axes) == 1:
+        return axes[0].name
+    wcs = wcs_of(job)
+    if wcs is None:
+        return None
+    for plane in workplanes_of(job):
+        rel = relative(wcs, plane.Placement)
+        if not is_parallel(rel):
+            return index_axis_of(job, None, rel)[0]
+    return None
+
+
+def index_turn(rel, axis):
+    """The turn about Z an index about axis leaves on a plane at rel (to the WCS): the index
+    brings the plane's +Z to the tool, and its X then lies this far round from the machine's.
+    None for none; False when no index about axis faces the plane to the tool."""
+    d = rel.Rotation.multVec(Z)
+    v = FreeCAD.Vector(axis).normalize()
+    if abs(v.dot(d) - v.dot(Z)) > 1e-6:
+        return False
+    u, w = d - v * v.dot(d), Z - v * v.dot(Z)
+    if u.Length < 1e-9 or w.Length < 1e-9:
+        return False
+    angle = math.degrees(math.atan2(v.dot(u.cross(w)), u.dot(w)))
+    index = FreeCAD.Rotation(v, angle)
+    if not index.multVec(d).isEqual(Z, 1e-6):
+        index = FreeCAD.Rotation(v, -angle)
+        if not index.multVec(d).isEqual(Z, 1e-6):
+            return False
+    turn = FreeCAD.Placement(FreeCAD.Vector(), index.multiply(rel.Rotation))
+    return None if turn.isIdentity(1e-9) else turn
 
 
 def _legacy_fixture(job, label, plane, word):
@@ -461,62 +524,6 @@ def index_plane(job, degrees, axis="X"):
     plane.Fixture = fixture
     job.Document.recompute()
     return plane
-
-
-def faces_tool(chain, positions, tool_axis):
-    """Whether the rotaries at positions turn tool_axis (a plane's +Z, in the WCS) to the
-    tool: the table's turn of it lands where the head points the tool, +Z without a head."""
-    from Machine.models.machine import AxisRole
-    from Path.Base.Generator import rotation
-
-    table = [a for a in chain if a.role == AxisRole.TABLE_ROTARY]
-    head = [a for a in chain if a.role != AxisRole.TABLE_ROTARY]
-    achieved = rotation.compute_rotation_matrix(head, positions).multVec(Z) if head else Z
-    target = rotation.compute_rotation_matrix(table, positions).multVec(tool_axis) if table else tool_axis
-    return (achieved - target).Length < 1e-6
-
-
-def _single_axis_angles(axis, tool_axis):
-    """Angles that may turn tool_axis to the tool about one rotary axis: the signed angle
-    between them about the axis, either sign (the check decides), a turn either way."""
-    from Machine.models.machine import AxisRole
-
-    a = FreeCAD.Vector(axis.rotation_vector).normalize()
-    u, v = (tool_axis, Z) if axis.role == AxisRole.TABLE_ROTARY else (Z, tool_axis)
-    u = u - a * a.dot(u)
-    v = v - a * a.dot(v)
-    if u.Length < 1e-9 or v.Length < 1e-9:
-        return []
-    base = math.degrees(math.atan2(a.dot(u.cross(v)), u.dot(v)))
-    return [sign * base + 360.0 * k for sign in (1, -1) for k in (-2, -1, 0, 1, 2)]
-
-
-def checked_pose(chain, placement, positions, reason, current=None):
-    """FreeCAD 26.3's solver for a single rotary axis takes a half turn for the same position,
-    which turns the plane away from the tool: the cut would come from inside the table. So
-    every pose is checked, and for one axis the angle that does face the tool is worked out,
-    within the axis's limits, nearest where it is. Returns (positions, reason), as the
-    post's _solve_pose does; positions None when no pose faces the plane to the tool."""
-    tool_axis = placement.Rotation.multVec(Z)
-    if positions is not None and faces_tool(chain, positions, tool_axis):
-        return positions, reason
-    if len(chain) != 1:
-        return None, reason or "the rotaries' answer turns the plane away from the tool"
-    axis = chain[0]
-    here = (current or {}).get(axis.name, 0.0)
-    best = None
-    for angle in _single_axis_angles(axis, tool_axis):
-        candidate = {axis.name: round(angle, 9)}
-        if not axis.min_limit - 1e-9 <= angle <= axis.max_limit + 1e-9:
-            continue
-        if not faces_tool(chain, candidate, tool_axis):
-            continue
-        key = (round(abs(angle - here), 9), round(abs(angle), 9))
-        if best is None or key < best[0]:
-            best = (key, candidate)
-    if best is None:
-        return None, "%s cannot turn this plane to face the tool within its limits" % axis.name
-    return best[1], None
 
 
 def set_plane(ops, plane):

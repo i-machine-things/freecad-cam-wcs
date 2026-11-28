@@ -8,9 +8,9 @@ wanted first.
 - **Assign toolpaths to planes, as in Mastercam.** The Job editor's Workplan tab shows each
   operation's plane and work offset, puts several operations on a plane at once, sets a
   plane's work offset, makes a plane the WCS (B0, on the job's G54), and makes index planes
-  turned about the WCS's X (A axis) or Y (B axis), each on a work offset of its own. Work
-  offsets are set at B0 and the control applies its center of rotation (DWO); an index move
-  posts as one line, `G0 G55 B90.000`.
+  turned about the WCS's X (A axis) or Y (B axis), each on a work offset of its own that
+  holds the rotary's position and the face's zero, set at the machine. The program never
+  positions the rotary: every index posts as one line, `G0 G55 B0.000`.
 
 ## Simulate an indexed job in one run
 
