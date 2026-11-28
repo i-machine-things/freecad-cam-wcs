@@ -227,6 +227,38 @@ def main():
     shot(panel.form, "workplan.png")
     back_plane = back4.Workplane
     front_plane = front4.Workplane
+
+    def listed():
+        return [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
+
+    first = listed()
+    tree.clearSelection()
+    tree.setCurrentItem(tree.topLevelItem(1))
+    settle(5)
+    check(
+        "selecting an operation puts its plane and work offset in the boxes below",
+        planes.combo.currentData() == front_plane.Name and planes.offset.currentText() == "G55",
+        "%s / %s" % (planes.combo.currentText(), planes.offset.currentText()),
+    )
+    planes.make.click()  # the wrong pick
+    settle(20)
+    check(
+        "Make WCS on a plane in use: each operation keeps its plane, the old WCS takes its work offset",
+        model.wcs_of(job4) == front_plane
+        and (top4.Workplane, front4.Workplane, back4.Workplane) == (wcs4, front_plane, back_plane)
+        and (wcs4.Fixture, front_plane.Fixture) == ("G55", "")
+        and "Make Indexed WCS the WCS again" in planes.status.text(),
+        planes.status.text(),
+    )
+    tree.setCurrentItem(tree.topLevelItem(0))  # an operation on the old WCS
+    settle(5)
+    planes.make.click()
+    settle(20)
+    check(
+        "picking an operation on the old WCS and Make WCS puts it all back",
+        model.wcs_of(job4) == wcs4 and listed() == first,
+        str(listed()),
+    )
     tree.clearSelection()
     tree.topLevelItem(0).setSelected(True)
     tree.topLevelItem(1).setSelected(True)

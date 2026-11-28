@@ -113,8 +113,9 @@ def ensure_properties(job):
 def set_wcs(job, plane):
     """Make plane, one of job's work planes, the job's WCS; None for the document's origin.
 
-    The operations that were on the previous WCS, and those with no work plane, move to the
-    new one (on_wcs_changed). The caller recomputes."""
+    The operations and work offsets go as on_wcs_changed says: a plane not in use takes the
+    previous WCS's operations, one in use trades work offsets with it. The caller
+    recomputes."""
     if plane is not None:
         if getattr(plane, "TypeId", "") != "Part::LocalCoordinateSystem":
             raise Refusal("%s is not a work plane." % plane.Label)
@@ -130,9 +131,29 @@ def set_wcs(job, plane):
     on_wcs_changed(job)  # the document observer has normally done this already
 
 
+def unused(job, plane):
+    """No operation of job is on plane, and it names no work offset of its own: making it
+    the WCS moves the setup to it (on_wcs_changed)."""
+    import Path.Base.Util as PathUtil
+
+    if _fixture(plane) is not None:
+        return False
+    for item in getattr(getattr(job, "Operations", None), "Group", []) or []:
+        if getattr(PathUtil.baseOp(item), "Workplane", None) == plane:
+            return False
+    return True
+
+
 def on_wcs_changed(job):
-    """After job's WCS changed: the operations on the previous WCS, and those with no work
-    plane, follow the new one. Operations on any other plane keep it."""
+    """After job's WCS changed. Either way, making the previous plane the WCS again puts
+    everything back, so a wrong pick is put right by picking the right one.
+
+    To a plane not in use (unused), or to none: the operations on the previous WCS go with
+    it, the setup moving to that face.
+    To a plane in use: every operation keeps its plane, and the two planes trade work
+    offsets: the new WCS takes the previous one's (the job's own, normally: the home
+    position, B0), the previous one the new one's.
+    Operations with no work plane go to the new WCS."""
     import Path.Base.Util as PathUtil
 
     new = wcs_of(job)
@@ -141,13 +162,20 @@ def on_wcs_changed(job):
     if old_name == new_name:
         return
     old = job.Document.getObject(old_name) if old_name else None
+    follow = new is None or unused(job, new)
     for item in getattr(getattr(job, "Operations", None), "Group", []) or []:
         op = PathUtil.baseOp(item)
         if not hasattr(op, "Workplane"):
             continue
         current = op.Workplane
-        if (current is None or (old is not None and current == old)) and current != new:
+        if current == new:
+            continue
+        if (current is None and new is not None) or (follow and old is not None and current == old):
             op.Workplane = new
+    if not follow and old is not None:
+        mine, theirs = _fixture(new) or "", _fixture(old) or ""
+        if mine != theirs:
+            new.Fixture, old.Fixture = theirs, mine
     setattr(job, PREVIOUS, new_name)
 
 
@@ -508,10 +536,10 @@ def set_offset(job, plane, word):
 
 
 def make_wcs(job, plane):
-    """Make plane job's WCS, its home position (B0) on the job's own work offset (G54): the
-    plane's own Fixture is cleared. The operations on the old WCS follow it."""
+    """Make plane job's WCS, its home position (B0) on the job's own work offset (G54). A
+    plane in use trades work offsets with the old WCS and every operation keeps its plane;
+    to one not in use, the old WCS's operations move (on_wcs_changed)."""
     set_wcs(job, plane)
-    plane.Fixture = ""
     return plane
 
 

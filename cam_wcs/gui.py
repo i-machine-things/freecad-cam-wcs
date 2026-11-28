@@ -268,11 +268,28 @@ class WorkplanPlanes:
         self.combo.currentIndexChanged.connect(self.show_offset)
         self.offset.textActivated.connect(self.offset_picked)
         self.make.clicked.connect(self.make_wcs)
+        self.tree.itemSelectionChanged.connect(self.follow_selection)
+        self.tree.currentItemChanged.connect(self.follow_selection)
         panel._camWcsPlanes = self
 
     def plane(self):
         name = self.combo.currentData()
         return self.job.Document.getObject(name) if name else None
+
+    def follow_selection(self, *_):
+        """The plane of the operation picked in the list goes in the Plane box, with its work
+        offset, for Set for Selected, Work offset and Make WCS to start from."""
+        import Path.Base.Util as PathUtil
+
+        item = self.tree.currentItem()
+        if item is None or not item.isSelected():
+            selected = self.tree.selectedItems()
+            item = selected[-1] if selected else None
+        op = item.data(self.panel.DataObject, 0) if item is not None else None
+        plane = PathUtil.workplaneObjectForOp(op) if op is not None else None
+        index = self.combo.findData(plane.Name) if plane is not None else -1
+        if index >= 0 and index != self.combo.currentIndex():
+            self.combo.setCurrentIndex(index)  # its work offset follows (show_offset)
 
     def show_offset(self, *_):
         """The work offset of the plane picked above: the WCS's is the job's unless it names one."""
@@ -302,6 +319,14 @@ class WorkplanPlanes:
         plane = self.plane()
         if plane is None:
             return
+        old = model.wcs_of(self.job)
+        if plane == old:
+            self.status.setText("%s is the WCS already." % plane.Label)
+            return
+        import Path.Base.Util as PathUtil
+
+        moves = model.unused(self.job, plane)
+        on_old = [i for i in self.job.Operations.Group if getattr(PathUtil.baseOp(i), "Workplane", None) == old]
         try:
             model.make_wcs(self.job, plane)
         except model.Refusal as e:
@@ -315,9 +340,17 @@ class WorkplanPlanes:
         if row is not None:
             row.fill()
             row.status.setText(describe(self.job))
-        self.status.setText(
-            "%s is the WCS: the home position (B0), on work offset %s." % (plane.Label, model.wcs_offset(self.job))
-        )
+        done = "%s is the WCS: the home position (B0), on work offset %s." % (plane.Label, model.wcs_offset(self.job))
+        if old is not None and moves:
+            if on_old:
+                done += " The %d operation%s on %s moved to it." % (len(on_old), "" if len(on_old) == 1 else "s", old.Label)
+        elif old is not None:
+            word = model.normal_word(getattr(old, "Fixture", ""))
+            done += " Every operation kept its plane%s. Make %s the WCS again to undo." % (
+                ", and %s took work offset %s" % (old.Label, word) if word else "",
+                old.Label,
+            )
+        self.status.setText(done)
 
     def fill(self, select=None):
         wcs = model.wcs_of(self.job)

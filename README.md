@@ -46,7 +46,11 @@ They follow Mastercam's.
 - A work plane turned from the WCS (another face, on a 4th axis) also needs a work offset of
   its own: that work offset holds the rotary's position as well as the plane's zero, both set
   at the machine. The program never positions the rotary; see below.
-- When you change a job's WCS, the operations that were on it move to the new one.
+- When you make another plane the WCS and no operation is on that plane yet, the operations
+  on the old WCS move to it: the setup moves to that face. When the plane is already in use,
+  every operation keeps its plane, and the two planes trade work offsets: the new WCS takes
+  the job's, the home position (B0). Either way, making the old one the WCS again puts
+  everything back, so a wrong pick is easily put right.
 - A job without a WCS is posted exactly as FreeCAD posts it.
 
 ## The simulator
@@ -63,11 +67,13 @@ The Job editor's **Workplan** tab shows every operation's plane, how it lies to 
 work offset, and works like a small Planes Manager:
 
 - **Plane** and **Set for Selected**: select operations in the list, pick a plane and put them
-  all on it at once.
+  all on it at once. Selecting an operation puts its plane in the box, with its work offset.
 - **Work offset**: the picked plane's work offset. The WCS is the home position (B0), on the
   job's own work offset (G54). Every other plane needs one of its own: the WCS's is refused,
   and so is one already used by a plane with another zero.
-- **Make WCS**: make the picked plane the home position (B0), on the job's work offset.
+- **Make WCS**: make the picked plane the home position (B0), on the job's work offset; the
+  operations and work offsets go as the rules above say. If it was the wrong plane, pick the
+  old WCS (or one of its operations) and click Make WCS again.
 - **Add Index Plane**: a plane turned about the WCS by the angle you give, about X for an A
   axis or about Y for a B axis; the choice follows the job's machine. About Y, 90 makes
   *Right*, -90 *Left*, 180 *Bottom*; about X, 90 *Front*, -90 *Back*; any other angle *Y+30°*

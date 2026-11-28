@@ -367,6 +367,12 @@ def main():
         "undo puts the WCS and the operations back",
         model.wcs_of(op2) == wcs2 and pocket2.Workplane == wcs2 and drill2.Workplane == wcs2,
     )
+    model.set_wcs(op2, other)
+    model.set_wcs(op2, wcs2)
+    check(
+        "and so does picking the old WCS again: the plane not in use gives the operations back",
+        model.wcs_of(op2) == wcs2 and pocket2.Workplane == wcs2 and drill2.Workplane == wcs2 and other.Fixture == "",
+    )
 
     # --- turned X: WCS parallel to the document's XY with X along the part's left edge ----
     turned, mt = make_job(doc, part, "Turned")
@@ -646,6 +652,31 @@ def main():
     job5, _, _, top5, side5, holes5 = build_indexed(doc, axis="Y")  # labels made unique: ...001
     check(
         "about Y the planes are Right and Left",
+        [model.plane_summary(job5, op) for op in job5.Operations.Group]
+        == ["Indexed B WCS (WCS, G54)", "Indexed B Right (Y+90°, G55)", "Indexed B Left (Y-90°, G56)"],
+        str([model.plane_summary(job5, op) for op in job5.Operations.Group]),
+    )
+    # a wrong pick for the WCS is put right by picking the old one again
+    wcs5, right5, left5 = model.wcs_of(job5), side5.Workplane, holes5.Workplane
+
+    def state5():
+        return [op.Workplane.Name for op in (top5, side5, holes5)], [p.Fixture for p in (wcs5, right5, left5)]
+
+    before5 = state5()
+    model.make_wcs(job5, right5)
+    check(
+        "Make WCS on a plane in use: every operation keeps its plane, the old WCS takes its work offset",
+        model.wcs_of(job5) == right5 and state5() == (before5[0], ["G55", "", "G56"]),
+        str(state5()),
+    )
+    model.make_wcs(job5, wcs5)
+    check(
+        "and making the old one the WCS again puts it all back",
+        model.wcs_of(job5) == wcs5 and state5() == before5,
+        str(state5()),
+    )
+    check(
+        "the planes read as before",
         [model.plane_summary(job5, op) for op in job5.Operations.Group]
         == ["Indexed B WCS (WCS, G54)", "Indexed B Right (Y+90°, G55)", "Indexed B Left (Y-90°, G56)"],
         str([model.plane_summary(job5, op) for op in job5.Operations.Group]),
