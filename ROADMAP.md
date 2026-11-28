@@ -47,4 +47,7 @@ a WCS as it sits on the machine there too, or say that it can't.
 FreeCAD's own CAM roadmap lists "Set Work Origin" and a "Multi-Setup Workflow" as missing.
 Once FreeCAD 26.3 is released, propose this to FreeCAD itself, where it would not need
 hooks into CAM's internals. FreeCAD 26.3's solver for a single rotary axis accepts a half turn
-as the same position (see the README); that is worth a FreeCAD issue of its own.
+as the same position (see the README); that is worth a FreeCAD issue of its own. So is the
+hidden work plane: CAM's createWorkplane never shows the coordinate system it makes, whose
+view starts hidden (Part's own coordinate system command shows it), so every new work plane
+is hidden until the user finds it in the tree.

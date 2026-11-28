@@ -131,6 +131,31 @@ def install():
         FreeCAD.addDocumentObserver(_OBSERVER)
 
 
+# --- work planes ---------------------------------------------------------------------------
+
+
+@hook("Path.Main.Workplane")
+def _workplanes(m):
+    """A new work plane is shown. In FreeCAD 26.3 a coordinate system's view starts hidden
+    (Part's own coordinate system command shows each one it makes), and CAM's
+    createWorkplane does not show it, so a plane made with CAM's Work Plane button, Set Work
+    Plane from Face or CAM WCS was not drawn at all. Shown, it draws what configureView
+    leaves: its axes and origin, the datum planes hidden. Planes in a document being opened
+    keep what was saved."""
+
+    def create(original):
+        def createWorkplane(job, *args, **kwargs):
+            plane = original(job, *args, **kwargs)
+            view = getattr(plane, "ViewObject", None)
+            if view is not None and not getattr(plane.Document, "Restoring", False):
+                view.Visibility = True
+            return plane
+
+        return createWorkplane
+
+    replaced(m, "createWorkplane", create)
+
+
 # --- operations ----------------------------------------------------------------------------
 
 

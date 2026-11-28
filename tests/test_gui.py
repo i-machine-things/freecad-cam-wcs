@@ -79,7 +79,7 @@ def main():
     settle(10)
     part = add_part(doc)
     op2, clone, wcs, pocket, _ = build_op2(doc, part)
-    PathWorkplane.createWorkplane(
+    other = PathWorkplane.createWorkplane(
         op2,
         label="Other",
         placement=FreeCAD.Placement(wcs.Placement.Base + FreeCAD.Vector(5, 5, 0), wcs.Placement.Rotation),
@@ -87,6 +87,14 @@ def main():
     doc.recompute()
     FreeCADGui.SendMsgToActiveView("ViewFit")
     settle(20)
+    shown = {f.Role: f.ViewObject.Visibility for f in other.OriginFeatures}
+    check(
+        "a new work plane (CAM's own) is shown: its axes and origin, not its datum planes",
+        other.ViewObject.Visibility
+        and all(shown[r] for r in ("X_Axis", "Y_Axis", "Z_Axis", "Origin"))
+        and not any(shown[r] for r in ("XY_Plane", "XZ_Plane", "YZ_Plane")),
+        "%s %s" % (other.ViewObject.Visibility, shown),
+    )
 
     # the button, after CAM's Work Plane
     found = False
@@ -134,6 +142,7 @@ def main():
         new is not None and new != wcs and (new.Placement.Base - far_corner).Length < 1e-6 and pocket.Workplane == new,
         "%s %s" % (new.Label if new else None, new.Placement if new else ""),
     )
+    check("and shows it", new is not None and new.ViewObject.Visibility)
     new_name = new.Name if new else ""
     panel.reject()
     settle(20)
@@ -239,6 +248,8 @@ def main():
         planes.combo.currentText() == "Indexed X+45°" and "G57" in planes.status.text(),
         planes.status.text(),
     )
+    added = doc.getObject(planes.combo.currentData() or "")
+    check("and shows it", added is not None and added.ViewObject.Visibility, added.Label if added else "none")
     planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
     settle(5)
     check("the work offset shows the plane's", planes.offset.currentText() == "G56", planes.offset.currentText())

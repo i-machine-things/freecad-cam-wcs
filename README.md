@@ -74,6 +74,9 @@ work offset, and works like a small Planes Manager:
   and so on. It gets the next work offset the job does not use (G55, G56...) and follows the
   WCS. Move its origin to wherever that face's zero is.
 
+A new work plane is shown when it is made, by these buttons and by CAM's own **Work Plane**
+button and **Set Work Plane from Face**: FreeCAD 26.3 makes them hidden.
+
 ![The Workplan tab with the Plane column](docs/images/workplan.png)
 
 How the rotary is posted is set in the machine definition, by its **Rotation Strategy** in
