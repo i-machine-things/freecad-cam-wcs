@@ -9,8 +9,8 @@ wanted first.
   operation's plane and work offset, puts several operations on a plane at once, sets a
   plane's work offset, makes a plane the WCS (B0, on the job's G54), and makes index planes
   turned about the WCS's X (A axis) or Y (B axis), each on a work offset of its own. The
-  machine's rotation strategy decides the index: None, the work offset holds the rotary's
-  position (`G0 G55 B0.000`); DWO, the post programs it (`G0 G55 B-90.000`).
+  machine's rotation strategy decides the index: not declared, the work offset holds the
+  rotary's position (`G0 G55 B0.000`); DWO, the post programs it (`G0 G55 B-90.000`).
 
 ## Simulate an indexed job in one run
 

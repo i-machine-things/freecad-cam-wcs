@@ -76,13 +76,14 @@ work offset, and works like a small Planes Manager:
 
 ![The Workplan tab with the Plane column](docs/images/workplan.png)
 
-How the rotary is posted is set in the machine definition, by its **Rotation strategy** in
+How the rotary is posted is set in the machine definition, by its **Rotation Strategy** in
 FreeCAD 26.3's **Machine Editor**:
 
-- **None**: each work offset holds the rotary's position as well as the face's zero, both set
-  at the machine, so the program never positions the rotary and does no center-of-rotation
-  math. Every index is one line, the face's work offset with the rotary at 0, and each face's
-  toolpath is written from that face's zero, in the machine's axes once the rotary is there:
+- **Not declared**: each work offset holds the rotary's position as well as the face's zero,
+  both set at the machine, so the program never positions the rotary and does no
+  center-of-rotation math. Every index is one line, the face's work offset with the rotary at
+  0, and each face's toolpath is written from that face's zero, in the machine's axes once the
+  rotary is there:
 
   ```
   G53 G0 Z0
@@ -95,21 +96,22 @@ FreeCAD 26.3's **Machine Editor**:
   The index line comes before the first operation and wherever the work offset changes. The
   rotary's letter is the machine's rotary axis (**B** turning about Y, or **A** about X), or,
   for a machine without one, the one the job's planes turn about.
-- **DWO**: the post programs the rotary's angle (`G0 G55 B-90.000`) and the control moves the
-  work offset's zero about its center of rotation; every work offset is set with the rotary at
-  0. FreeCAD's Haas post writes `G255`/`G254` around each index. A plane without a work offset
-  of its own is cut from the WCS's zero.
-- **TWP** (Fanuc G68.2, Haas G268) posts as FreeCAD writes it. **Post transform** is refused,
-  as FreeCAD refuses it.
+- **Dynamic work offset (DWO)**: the post programs the rotary's angle (`G0 G55 B-90.000`)
+  and the control moves the work offset's zero about its center of rotation; every work
+  offset is set with the rotary at 0. FreeCAD's Haas post writes `G255`/`G254` around each
+  index. A plane without a work offset of its own is cut from the WCS's zero.
+- **Tilted work plane (TWP)** (Fanuc G68.2, Haas G268) posts as FreeCAD writes it. **Post
+  transform** is refused, as FreeCAD refuses it.
 
-Before each index comes the machine's **Pre-rotary move**, which should clear the tool before
+Before each index comes the machine's **Pre-Rotary Move**, which should clear the tool before
 the table turns: FreeCAD's Haas post writes `G53 G0 Z0`.
 
-With None, a plane turned from the WCS without a work offset of its own is refused, and so is
-one the rotary cannot turn to face the tool: a face tilted about Y on an A axis, say. With a
-programmed rotary, CAM WCS checks every index position the same way: FreeCAD 26.3's own solver
-for a single rotary axis can pick a half turn the wrong way, which would cut from inside the
-table, so CAM WCS puts the right angle in its place, or refuses to post.
+With no strategy declared, a plane turned from the WCS without a work offset of its own is
+refused, and so is one the rotary cannot turn to face the tool: a face tilted about Y on an A
+axis, say. With a programmed rotary, CAM WCS checks every index position the same way:
+FreeCAD 26.3's own solver for a single rotary axis can pick a half turn the wrong way, which
+would cut from inside the table, so CAM WCS puts the right angle in its place, or refuses to
+post.
 
 The CAM Simulator cuts straight down only, so it shows an indexed job one index position at a
 time. Uncheck operations in its list to choose which. The Report view names the ones left out.
@@ -120,29 +122,30 @@ From the machine definition to the setup sheet at the machine, for a part machin
 faces. The examples are for a B axis; for an A axis read X for Y.
 
 1. **Define the machine, once.** In the Job editor's **Output** tab, **New Machine** opens
-   FreeCAD 26.3's Machine Editor; machines already made are listed for editing in the CAM
-   preferences. Give it:
-   - a rotary axis **B**, turning about Y (0, 1, 0), as part of the table, with its travel
-     limits;
-   - a **Rotation strategy**: **None** when each work offset holds the rotary's position (the
-     program writes `G0 G55 B0`), **DWO** when the post is to program the angle and the control
-     applies its center of rotation;
-   - a **Pre-rotary move** that clears the tool before the table turns (`G53 G0 Z0`, or
+   FreeCAD 26.3's Machine Editor (machines already made are edited from **Machines** on the
+   **Assets** page of the CAM preferences). Give it:
+   - a rotary axis **B**: Role **Table Rotary**, Rotation Axis **+Y**, and its Min and Max
+     Limits;
+   - a **Rotation Strategy**: **Not declared** when each work offset holds the rotary's
+     position (the program writes `G0 G55 B0`), **Dynamic work offset (DWO)** when the post is
+     to program the angle and the control applies its center of rotation;
+   - a **Pre-Rotary Move** that clears the tool before the table turns (`G53 G0 Z0`, or
      `G28 G91 Z0` and `G90`);
    - its post-processor (Fanuc, Haas, ...).
 2. **One job per clamping.** The faces the rotary reaches in one clamping are one job. A
    refixture (the part flipped, or set in an angle fixture) is a new job on the same model:
    the part never moves. For the new job's stock, make an In-process Stock of the job before
-   and pick it in **Setup > Stock > Use existing solid**. In the **Output** tab, pick the
-   machine and the job's work offset (**Work Coordinate Systems**, G54).
+   and pick it in **Setup > Layout > Stock** with **Use existing solid**. In the **Output**
+   tab, pick the machine and the job's work offset (**Work Coordinate Systems**, G54).
 3. **Set the WCS: the home position, B0, on the job's work offset.** In **Setup > Layout >
-   Work Coordinate System**, select a face of the part (and a vertex for the origin, an edge for
-   X, if you like) and click **New from Selection**, or pick a plane on the **Workplan** tab and
-   click **Make WCS**. Its origin is G54's zero, its +Z the spindle at B0.
+   Work Coordinate System (WCS)**, select a face of the part (and a vertex for the origin, an
+   edge for X, if you like) and click **New from Selection**, or pick a plane on the
+   **Workplan** tab and click **Make WCS**. Its origin is G54's zero, its +Z the spindle at B0.
 4. **Make a plane for each face.** On the **Workplan** tab, set **Index plane** to the angle
-   and **about Y (B)**, and click **Add Index Plane**: a plane such as *Job Right (Y+90°, G55)*,
-   on the next free work offset, which follows the WCS. A plane made on a face with CAM's own
-   **Work Plane** button works too; give it a **Work offset**. Then move each plane's origin to
+   and **about Y (B)**, and click **Add Index Plane**. The new plane follows the WCS, is named
+   for its face (*Job Right*) and gets the next free work offset; the Plane column shows it as
+   *Job Right (Y+90°, G55)*. A plane made on a face with CAM's own **Work Plane** button works
+   too; give it a **Work offset**. Then move each plane's origin to
    that face's zero: in the tree, under the job's **Workplanes**, double-click the plane to open
    FreeCAD's attachment editor and change its offset. The plane's +Z must point out of the
    face, toward the tool.
@@ -152,11 +155,12 @@ faces. The examples are for a B axis; for an A axis read X for Y.
    heights are measured along the plane's Z from its origin: a Final Depth of -4 is 4 below
    that face's zero.
 6. **Check.** The CAM Simulator shows one index position at a time, the tool from above:
-   uncheck operations in its list to choose which. Posting stops with a message naming the
-   plane for a turned plane without a work offset of its own, a face the rotary cannot turn
-   up, the WCS's work offset on another plane, and one work offset with two zeros.
-7. **Post.** With the rotation strategy None, every index is one line after the Pre-rotary
-   move, before the first operation and wherever the work offset changes:
+   uncheck operations in its list to choose which. Posting stops, with a message naming the
+   plane, when another plane is on the WCS's work offset, when one work offset has two zeros,
+   when the rotary cannot turn a plane to face the tool, and, with no strategy declared, when
+   a turned plane has no work offset of its own.
+7. **Post.** With no rotation strategy declared, every index is one line after the
+   Pre-Rotary Move, before the first operation and wherever the work offset changes:
 
    ```
    G53 G0 Z0
