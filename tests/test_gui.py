@@ -212,11 +212,12 @@ def main():
     column = [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
     check(
         "it lists each operation's plane",
-        column == ["Indexed WCS (WCS)", "Indexed Front (X+90°, G55)", "Indexed Back (X-90°, G56)"],
+        column == ["Indexed WCS (WCS, G54)", "Indexed Front (X+90°, G55)", "Indexed Back (X-90°, G56)"],
         str(column),
     )
     shot(panel.form, "workplan.png")
     back_plane = back4.Workplane
+    front_plane = front4.Workplane
     tree.clearSelection()
     tree.topLevelItem(0).setSelected(True)
     tree.topLevelItem(1).setSelected(True)
@@ -238,11 +239,36 @@ def main():
         planes.combo.currentText() == "Indexed X+45°" and "G57" in planes.status.text(),
         planes.status.text(),
     )
+    planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
+    settle(5)
+    check("the work offset shows the plane's", planes.offset.currentText() == "G56", planes.offset.currentText())
+    planes.offset_picked("G54")
+    check(
+        "G54, the WCS's (B0), is refused for it",
+        back_plane.Fixture == "G56" and "home position" in planes.status.text(),
+        planes.status.text(),
+    )
+    planes.offset_picked("G58")
+    check("a free one is set", back_plane.Fixture == "G58" and planes.offset.currentText() == "G58", planes.status.text())
+    planes.combo.setCurrentIndex(planes.combo.findData(front_plane.Name))
+    planes.make.click()
+    settle(20)
+    check(
+        "Make WCS makes that plane the home position on the job's work offset",
+        model.wcs_of(job4) == front_plane and front_plane.Fixture == "" and planes.offset.currentText() == "G54",
+        planes.status.text(),
+    )
+    shot(panel.form, "workplan-offsets.png")
     panel.reject()
     settle(20)
     check(
         "Cancel puts it all back",
-        top4.Workplane == wcs4 and front4.Workplane.Label == "Indexed Front" and not doc.getObjectsByLabel("Indexed X+45°"),
+        top4.Workplane == wcs4
+        and front4.Workplane.Label == "Indexed Front"
+        and not doc.getObjectsByLabel("Indexed X+45°")
+        and back_plane.Fixture == "G56"
+        and front_plane.Fixture == "G55"
+        and model.wcs_of(job4) == wcs4,
     )
 
     frames = []

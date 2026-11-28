@@ -208,8 +208,6 @@ POST_NEEDS = {
         "_expand_workplane_frames",
         "_plane_fixture_of",
         "_rotation_strategy",
-        "_check_rotation_strategy",
-        "_pose_change_postables",
         "_rotaries_move_between_operations",
         "_solve_pose",
         "_operations_to_post",
@@ -282,20 +280,7 @@ def _post(m):
     def refused(job, source, refusal):
         return CAMValueError(str(refusal), job=job, operation=source)
 
-    def indexing(processor):
-        """Post-transform for a job with a WCS: the 4th axis of a control without dynamic work
-        offsets, its rotary axis through the WCS origin (program zero on the axis). The post
-        commands the rotary and rotates the path about the WCS origin: exactly what FreeCAD's
-        DWO path writes, without the control's dynamic offset (Haas's G254). So for this
-        export the processor reads DWO, accepts it, and writes the base post's pose change."""
-        from Machine.models.machine import RotationStrategy
-
-        base = PostProcessor.__dict__["_pose_change_postables"]
-        processor._rotation_strategy = lambda: RotationStrategy.DWO
-        processor._check_rotation_strategy = lambda strategy, item: None
-        processor._pose_change_postables = base.__get__(processor, type(processor))
-
-    def frame_all(job, wcs, postables, rotary, legacy=False, indexing=False):
+    def frame_all(job, wcs, postables, rotary, legacy=False, own_zeros=False):
         """Frame every operation item: post_frame's answer for each, refusals raised, one
         work offset never used for two zeros. Yields (item, shown, turn, fixture)."""
         _own(postables)
@@ -306,10 +291,19 @@ def _post(m):
                 if item.item_type != "operation" or item.source is None:
                     continue
                 try:
-                    shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary, legacy, indexing)
+                    shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary, legacy, own_zeros)
                     own = model.own_offset(job, wcs, item.source)
                     if own is not None:
                         word, (origin, axis), label = own
+                        home = model.wcs_offset(job)
+                        if model.normal_word(word) == home and (
+                            origin.Length > model.ORIGIN_TOLERANCE or not axis.isEqual(model.Z, 1e-6)
+                        ):
+                            raise model.Refusal(
+                                "Work plane %s is on %s, the work offset of the WCS %s, its home "
+                                "position (B0). Give %s a work offset of its own, such as %s."
+                                % (label, home, wcs.Label, label, model.next_fixture(job))
+                            )
                         first = zeros.setdefault(word, (origin, axis, label))
                         if (first[0] - origin).Length > model.ORIGIN_TOLERANCE or not first[1].isEqual(axis, 1e-6):
                             raise model.Refusal(
@@ -329,12 +323,12 @@ def _post(m):
                 return original(self, postables)
             strategy = self._rotation_strategy()
             rotary = strategy is not None
-            post_transform = strategy is not None and strategy.value == "post_transform"
-            if post_transform:
-                indexing(self)
+            # DWO: every work offset is set with the rotaries at 0, and the control moves it
+            # about its own center of rotation when they index; the post does no COR math
+            dwo = strategy is not None and strategy.value == "dwo"
             framed = []
             try:
-                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary, indexing=post_transform):
+                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary, own_zeros=dwo):
                     if turn is not None:
                         item.path = PathUtil.applyPlacementToPath(turn, item.path)
                     item.data[FIXTURE_KEY] = fixture
@@ -348,11 +342,9 @@ def _post(m):
             finally:
                 for item, source in framed:
                     item.source = source
-                for name in ("_rotation_strategy", "_check_rotation_strategy", "_pose_change_postables"):
-                    self.__dict__.pop(name, None)  # back to the class's own, after indexing
             for item, _ in framed:
                 item.data["placed"] = True  # a legacy-style getPathWithPlacement() adds nothing
-            if post_transform:
+            if dwo:
                 index_lines(self, result)
             return result
 
@@ -371,8 +363,14 @@ def _post(m):
                         [word.Name.upper()] + ["%s%g" % (k, v) for k, v in word.Parameters.items()]
                     )
                 if item.item_type == "rotation" and item.data.get("pose_change") and item.path is not None:
-                    if out and out[-1].item_type == "fixture" and out[-1].data.get("work_plane_fixture"):
-                        out.pop()  # its word goes onto the index line
+                    # a plane's own Fixture, selected for this move (before Haas's G255, say),
+                    # goes onto the index line instead of a line of its own
+                    for back in range(len(out) - 1, -1, -1):
+                        if out[back].item_type in ("operation", "tool_controller"):
+                            break
+                        if out[back].item_type == "fixture" and out[back].data.get("work_plane_fixture"):
+                            del out[back]
+                            break
                     lines = []
                     for command in item.path.Commands:
                         words = " ".join(

@@ -432,24 +432,30 @@ def main():
     )
 
     # --- 3.5D: one job on a 4th axis, each toolpath on its own plane, each plane on its own
-    # work offset, each index move one line: G0 G55 A-90.000
+    # work offset set at B0, the control's center of rotation (DWO) moving it with the index;
+    # each index move one line: G0 G55 A-90.000
     from Machine.models.machine import RotationStrategy
+
+    def dwo(axis="A"):
+        return fourth_axis(RotationStrategy.DWO, axis)
+
+    def index_moves(gcode, axis="A"):
+        return [line.strip() for line in gcode.splitlines() if re.match(r"G0 G5\S* .*%s-?\d" % axis, line.strip())]
 
     job4, m4, wcs4, top4, side4, holes4 = build_indexed(doc)
     front_plane, back_plane = side4.Workplane, holes4.Workplane
     check(
         "the Workplan names each operation's plane, its turn and its work offset",
         [model.plane_summary(job4, op) for op in (top4, side4, holes4)]
-        == ["Indexed WCS (WCS)", "Indexed Front (X+90°, G55)", "Indexed Back (X-90°, G56)"],
+        == ["Indexed WCS (WCS, G54)", "Indexed Front (X+90°, G55)", "Indexed Back (X-90°, G56)"],
         str([model.plane_summary(job4, op) for op in (top4, side4, holes4)]),
     )
     check("an index plane is made once", model.index_plane(job4, 450) == front_plane)
     labels4 = ["Top Pocket", "Side Pocket", "Side Drill"]
-    plain = post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM))
-    open(os.path.join(OUT, "indexed-haas.ngc"), "w").write(plain)
-    got = indexed(plain, labels4)
-    lines = [line.strip() for line in plain.splitlines()]
-    check("post-transform writes no dynamic work offset", "G254" not in lines and "G255" not in lines)
+    haas = post(job4, "haas", dwo())
+    open(os.path.join(OUT, "indexed-haas.ngc"), "w").write(haas)
+    got = indexed(haas, labels4)
+    lines = [line.strip() for line in haas.splitlines()]
     a_front, a_back = got["Side Pocket"][0], got["Side Drill"][0]
     check("the top pocket is cut at A0", got["Top Pocket"][0] == {0.0}, str(got["Top Pocket"][0]))
     check(
@@ -457,14 +463,21 @@ def main():
         len(a_front) == 1 and len(a_back) == 1 and abs(abs(min(a_front)) - 90) < 1e-3 and min(a_front) == -min(a_back),
         "front %s back %s" % (a_front, a_back),
     )
-    moves = [line for line in lines if re.match(r"G0 G5", line) and " A" in line]
+    moves = index_moves(haas)
     check(
         "each index move is one line with its plane's work offset",
         moves == ["G0 G54 A0.000", "G0 G55 A%.3f" % min(a_front), "G0 G56 A%.3f" % min(a_back)]
         and not any(re.match(r"G0 A", line) for line in lines),
         str(moves),
     )
-    under = {k: set(fixtures_while(plain, k, [o for o in labels4 if o != k])) for k in labels4}
+    turned_up = lines.index(moves[1])
+    check(
+        "Haas: the control's center of rotation is switched off for the move and on after it",
+        lines[turned_up - 1] == "G255" and lines[turned_up + 1] == "G254"
+        and lines[turned_up - 2] != "G55",
+        str(lines[turned_up - 3 : turned_up + 2]),
+    )
+    under = {k: set(fixtures_while(haas, k, [o for o in labels4 if o != k])) for k in labels4}
     check(
         "and each cuts under it",
         under == {"Top Pocket": {"G54"}, "Side Pocket": {"G55"}, "Side Drill": {"G56"}},
@@ -481,29 +494,24 @@ def main():
     drilled = sorted({(round(x, 3), round(y, 3) + 0.0, round(z, 3)) for x, y, z in got["Side Drill"][1]})
     check("back holes, turned up: X 95 and 105 on the axis, Z10", drilled == [(95.0, 0.0, 10.0), (105.0, 0.0, 10.0)], str(drilled))
 
-    dwo = post(job4, "haas", fourth_axis(RotationStrategy.DWO))
-    open(os.path.join(OUT, "indexed-haas-dwo.ngc"), "w").write(dwo)
-    got_d = indexed(dwo, labels4)
-    check(
-        "it cuts what FreeCAD's DWO path cuts, without G254/G255",
-        "G254" in dwo
-        and all(got_d[k][0] == got[k][0] and near(bounds(got_d[k][1]), bounds(got[k][1])) for k in labels4),
-    )
-    fanuc = post(job4, "fanuc", fourth_axis(RotationStrategy.POST_TRANSFORM))
+    fanuc = post(job4, "fanuc", dwo())
     open(os.path.join(OUT, "indexed-fanuc.ngc"), "w").write(fanuc)
     got_f = indexed(fanuc, labels4)
     check(
-        "the Fanuc post cuts the same",
+        "Fanuc: the same cuts and index lines, nothing else around them",
         set(got_f) == set(labels4)
-        and all(near(bounds(got_f[k][1]), bounds(got[k][1])) and got_f[k][0] == got[k][0] for k in labels4),
+        and all(near(bounds(got_f[k][1]), bounds(got[k][1])) and got_f[k][0] == got[k][0] for k in labels4)
+        and index_moves(fanuc) == moves
+        and "G254" not in fanuc,
+        str(index_moves(fanuc)),
     )
 
     offset = front_plane.AttachmentOffset
     front_plane.AttachmentOffset = Placement(Vector(0, -20, 0), offset.Rotation)  # its zero on the face
     doc.recompute()
-    b = bounds(indexed(post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM)), labels4)["Side Pocket"][1])
+    b = bounds(indexed(post(job4, "haas", dwo()), labels4)["Side Pocket"][1])
     check(
-        "an index plane posts from its own zero: the front face is Z0, the pocket floor Z-4",
+        "an index plane posts from its own zero, which the control moves: the face is Z0, the floor Z-4",
         near(b[:5], (52.5, 77.5, -5.5, 5.5, -4.0)),
         str(b),
     )
@@ -513,19 +521,22 @@ def main():
     back_plane.Fixture = "G55"
     message = None
     try:
-        post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM))
+        post(job4, "haas", dwo())
     except Exception as e:
         message = str(e)
     check("two index planes on one work offset are refused", "both on work offset G55" in (message or ""), (message or "posted")[:140])
+    back_plane.Fixture = "G54"
+    message = None
+    try:
+        post(job4, "haas", dwo())
+    except Exception as e:
+        message = str(e)
+    check("an index plane on the WCS's work offset (B0) is refused", "home position" in (message or ""), (message or "posted")[:140])
     back_plane.Fixture = "G56"
 
     front_plane.Fixture = ""
     wcs4.Fixture = "G57"
-    moves = [
-        line.strip()
-        for line in post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM)).splitlines()
-        if re.match(r"G0 G5", line.strip())
-    ]
+    moves = index_moves(post(job4, "haas", dwo()))
     check(
         "a plane without a work offset of its own is cut under the WCS's",
         moves == ["G0 G57 A0.000", "G0 G57 A%.3f" % min(a_front), "G0 G56 A%.3f" % min(a_back)],
@@ -535,16 +546,15 @@ def main():
     wcs4.Fixture = ""
 
     message = None
-    model.set_wcs(job4, None)
-    doc.recompute()
     try:
         post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM))
     except Exception as e:
         message = str(e)
-    check("without a WCS, FreeCAD's own refusal stands", "post-transform" in (message or ""), (message or "posted")[:120])
-    model.set_wcs(job4, wcs4)
-    doc.recompute()
-    check("with the WCS back, the top pocket follows it again", top4.Workplane == wcs4)
+    check(
+        "post transform stays refused, as FreeCAD refuses it: the center of rotation is the machine's",
+        "post-transform" in (message or ""),
+        (message or "posted")[:120],
+    )
 
     wcs4.AttachmentOffset = Placement(Vector(5, 0, 0), Rotation())
     doc.recompute()
@@ -557,17 +567,40 @@ def main():
     wcs4.AttachmentOffset = Placement()
     doc.recompute()
 
+    # --- work offsets as the Planes Manager sets them -------------------------------------------
+    def offset_refusal(plane, word):
+        try:
+            model.set_offset(job4, plane, word)
+        except model.Refusal as e:
+            return str(e)
+        return None
+
+    check("the WCS's work offset (B0) is refused for another plane", "home position" in (offset_refusal(back_plane, "G54") or ""))
+    check("one taken by a plane with another zero is refused", "already the work offset of Indexed Front" in (offset_refusal(back_plane, "G55") or ""))
+    check("a word that is not a work offset is refused", "not a work offset" in (offset_refusal(back_plane, "G60") or ""))
+    check("a free one is set, written as a work offset", model.set_offset(job4, back_plane, "g54.1p2") == "G54.1 P2" and back_plane.Fixture == "G54.1 P2")
+    model.set_offset(job4, back_plane, "G56")
+    mk, mm = make_job(doc, part, "MakeWcs")
+    model.wcs_from_selection(doc, [Sel(mm, [vertex_at(mm, corner)])], job=mk)
+    turned_plane = model.index_plane(mk, 90, "Y")
+    check("a new index plane takes the next work offset", turned_plane.Fixture == "G55", turned_plane.Fixture)
+    model.make_wcs(mk, turned_plane)
+    check(
+        "Make WCS: that plane is the home position, on the job's work offset",
+        model.wcs_of(mk) == turned_plane and turned_plane.Fixture == "" and model.wcs_offset(mk) == "G54",
+    )
+
     # --- the same on a B axis: the bar along Y, index planes about the WCS's Y ---------------
     job5, _, _, top5, side5, holes5 = build_indexed(doc, axis="Y")  # labels made unique: ...001
     check(
         "about Y the planes are Right and Left",
         [model.plane_summary(job5, op) for op in job5.Operations.Group]
-        == ["Indexed B WCS (WCS)", "Indexed B Right (Y+90°, G55)", "Indexed B Left (Y-90°, G56)"],
+        == ["Indexed B WCS (WCS, G54)", "Indexed B Right (Y+90°, G55)", "Indexed B Left (Y-90°, G56)"],
         str([model.plane_summary(job5, op) for op in job5.Operations.Group]),
     )
-    gb = post(job5, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM, axis="B"))
+    gb = post(job5, "haas", dwo("B"))
     open(os.path.join(OUT, "indexed-b-haas.ngc"), "w").write(gb)
-    moves = [line.strip() for line in gb.splitlines() if re.match(r"G0 G5", line.strip())]
+    moves = index_moves(gb, "B")
     angles = [m.split()[-1] for m in moves]
     check(
         "B: G0 G54 B0, then the right and left faces a quarter turn either way, each on its offset",

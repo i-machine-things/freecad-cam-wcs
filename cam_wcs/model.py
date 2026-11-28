@@ -15,6 +15,7 @@ A Job without a WCS is posted exactly as FreeCAD posts it.
 """
 
 import math
+import re
 
 import FreeCAD
 
@@ -190,7 +191,7 @@ def _length(value):
     return FreeCAD.Units.Quantity(value, FreeCAD.Units.Length).UserString
 
 
-def post_frame(job, wcs, source, rotary, legacy=False, indexing=False):
+def post_frame(job, wcs, source, rotary, legacy=False, own_zeros=False):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
     Returns (shown, turn, fixture):
@@ -212,12 +213,13 @@ def post_frame(job, wcs, source, rotary, legacy=False, indexing=False):
 
     if not is_parallel(rel):
         if rotary and not legacy:
-            if indexing and _fixture(plane):
-                # a work offset of its own, set on the machine with the part indexed: the
-                # path in the plane's own frame, from its origin (its X turned into the
-                # machine's by the index); the plane's Fixture is selected with the index
+            if own_zeros and _fixture(plane):
+                # DWO: a work offset of its own, set with the rotaries at 0 at the plane's
+                # origin; the control moves that zero about its center of rotation with the
+                # index. The path: from that zero, in the machine's axes after the index (the
+                # plane's own frame, its X turned into the machine's)
                 return FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation), None, None
-            # indexed: the rotaries turn the part about the WCS origin, under the WCS's offset
+            # indexed under the WCS's work offset: from the WCS's zero, which the control moves
             return rel, None, None if _fixture(plane) else _fixture(wcs)
         if plane is None:
             raise Refusal(
@@ -356,10 +358,76 @@ def index_axis(job):
 def next_fixture(job):
     """The work offset after the highest one job uses (its own, and its work planes'), as
     Mastercam numbers a new plane's: each plane of a job on a work offset of its own."""
-    used = [f.upper() for f in getattr(job, "Fixtures", []) or []]
-    used += [_fixture(p).upper() for p in workplanes_of(job) if _fixture(p)]
+    used = [f.upper() for f in getattr(job, "Fixtures", []) or []] + [wcs_offset(job)]
+    used += [normal_word(_fixture(p)) for p in workplanes_of(job) if _fixture(p)]
     known = [FIXTURES.index(w) for w in used if w in FIXTURES]
     return FIXTURES[min(max(known) + 1 if known else 0, len(FIXTURES) - 1)]
+
+
+FIXTURE_WORD = re.compile(r"^G5[4-9](\.[1-9])?( P\d+)?$")
+
+
+def normal_word(word):
+    """A work offset as written: upper case, one space before a P number ("G54.1 P3")."""
+    word = " ".join((word or "").upper().replace("P", " P").split())
+    return word
+
+
+def wcs_offset(job):
+    """The work offset of job's WCS, its home position (B0): the WCS's own Fixture, else
+    the job's first work offset (G54)."""
+    wcs = wcs_of(job)
+    word = _fixture(wcs) if wcs is not None else None
+    fixtures = [f.upper() for f in getattr(job, "Fixtures", []) or []]
+    return normal_word(word) if word else (fixtures[0] if fixtures else "G54")
+
+
+def _zero(job, plane):
+    """A plane's zero, as a work offset knows it: its origin and its tool axis, in the WCS."""
+    wcs = wcs_of(job)
+    rel = relative(wcs, plane.Placement) if wcs is not None else plane.Placement
+    return rel.Base, rel.Rotation.multVec(Z)
+
+
+def set_offset(job, plane, word):
+    """Put plane on work offset word, as Mastercam's Planes Manager does. The WCS is the
+    home position (B0) on its own work offset (the job's G54 unless it names another); no
+    other plane may use that one, and two planes share a work offset only if they share
+    its zero. Empty: the plane takes the WCS's. Returns the word set."""
+    word = normal_word(word)
+    if word and not FIXTURE_WORD.match(word):
+        raise Refusal("%s is not a work offset (G54 to G59.9, or G54.1 Pn)." % word)
+    wcs = wcs_of(job)
+    if plane == wcs:
+        fixtures = [f.upper() for f in job.Fixtures]
+        plane.Fixture = "" if not word or (fixtures and word == fixtures[0]) else word
+        return word or wcs_offset(job)
+    if word and word == wcs_offset(job):
+        raise Refusal(
+            "%s is the work offset of the WCS%s, the home position (B0). Give %s another one, "
+            "such as %s." % (word, " %s" % wcs.Label if wcs else "", plane.Label, next_fixture(job))
+        )
+    if word:
+        origin, axis = _zero(job, plane)
+        for other in workplanes_of(job):
+            if other == plane or other == wcs or normal_word(_fixture(other)) != word:
+                continue
+            o, a = _zero(job, other)
+            if (o - origin).Length > ORIGIN_TOLERANCE or not a.isEqual(axis, 1e-6):
+                raise Refusal(
+                    "%s is already the work offset of %s, which has another zero. Give %s "
+                    "another one, such as %s." % (word, other.Label, plane.Label, next_fixture(job))
+                )
+    plane.Fixture = word
+    return word
+
+
+def make_wcs(job, plane):
+    """Make plane job's WCS, its home position (B0) on the job's own work offset (G54): the
+    plane's own Fixture is cleared. The operations on the old WCS follow it."""
+    set_wcs(job, plane)
+    plane.Fixture = ""
+    return plane
 
 
 def index_plane(job, degrees, axis="X"):
@@ -478,7 +546,7 @@ def plane_summary(job, op):
         return "None" if wcs is None else "None (document XY)"
     notes = []
     if wcs is not None and plane == wcs:
-        notes.append("WCS")
+        notes.extend(["WCS", wcs_offset(job)])
     elif wcs is not None:
         rel = relative(wcs, plane.Placement)
         axis, angle = rel.Rotation.Axis, math.degrees(rel.Rotation.Angle)
@@ -492,8 +560,8 @@ def plane_summary(job, op):
             else:
                 tilt = math.degrees(math.acos(max(-1.0, min(1.0, rel.Rotation.multVec(Z).dot(Z)))))
                 notes.append("tilted %g°" % round(tilt, 3))
-    if _fixture(plane):
-        notes.append(_fixture(plane).upper())
+    if _fixture(plane) and plane != wcs:
+        notes.append(normal_word(_fixture(plane)))
     return "%s (%s)" % (plane.Label, ", ".join(notes)) if notes else plane.Label
 
 

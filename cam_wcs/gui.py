@@ -184,9 +184,10 @@ class JobEditorRow:
 
 
 class WorkplanPlanes:
-    """On the Job editor's Workplan tab: a Plane column, and a row that puts the selected
-    operations on a plane (Mastercam's change of tool plane for several toolpaths) or makes
-    an index plane, turned about the WCS's X for a 4th axis along X."""
+    """On the Job editor's Workplan tab: a Plane column, and rows that put the selected
+    operations on a plane (Mastercam's change of tool plane for several toolpaths), give a
+    plane its work offset or make it the WCS, and make index planes turned about the WCS's
+    X or Y for a 4th axis."""
 
     def __init__(self, panel):
         from PySide import QtGui
@@ -209,6 +210,21 @@ class WorkplanPlanes:
         self.apply = QtGui.QPushButton("Set for Selected")
         self.apply.setObjectName("camWcsSetPlane")
         self.apply.setToolTip("Put the operations selected above on this plane.")
+        self.offset = QtGui.QComboBox()
+        self.offset.setObjectName("camWcsOffset")
+        self.offset.setEditable(True)
+        self.offset.addItems(model.FIXTURES[:16])
+        self.offset.setToolTip(
+            "The plane's work offset, set on the machine with the rotary at 0 (B0); the control\n"
+            "moves it about its center of rotation when it indexes. The WCS is on the job's\n"
+            "(G54); every other plane needs one of its own."
+        )
+        self.make = QtGui.QPushButton("Make WCS")
+        self.make.setObjectName("camWcsMakeWcs")
+        self.make.setToolTip(
+            "Make this plane the job's WCS: its home position (B0), on the job's work offset\n"
+            "(G54). Index planes turn from it."
+        )
         self.angle = QtGui.QDoubleSpinBox()
         self.angle.setObjectName("camWcsTurn")
         self.angle.setRange(-360.0, 360.0)
@@ -225,7 +241,7 @@ class WorkplanPlanes:
         self.add.setToolTip(
             "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
             "origin and a work offset of its own, the next the job does not use. Move its origin\n"
-            "to where that work offset is set on the machine."
+            "to where that work offset is set on the machine, with the rotary at 0 (B0)."
         )
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
@@ -233,19 +249,75 @@ class WorkplanPlanes:
         grid.addWidget(QtGui.QLabel("Plane"), 0, 0)
         grid.addWidget(self.combo, 0, 1, 1, 2)
         grid.addWidget(self.apply, 0, 3)
-        grid.addWidget(QtGui.QLabel("Index plane"), 1, 0)
-        grid.addWidget(self.angle, 1, 1)
-        grid.addWidget(self.axis, 1, 2)
-        grid.addWidget(self.add, 1, 3)
-        grid.addWidget(self.status, 2, 0, 1, 4)
+        grid.addWidget(QtGui.QLabel("Work offset"), 1, 0)
+        grid.addWidget(self.offset, 1, 1, 1, 2)
+        grid.addWidget(self.make, 1, 3)
+        grid.addWidget(QtGui.QLabel("Index plane"), 2, 0)
+        grid.addWidget(self.angle, 2, 1)
+        grid.addWidget(self.axis, 2, 2)
+        grid.addWidget(self.add, 2, 3)
+        grid.addWidget(self.status, 3, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         panel.form.tabWorkplan.layout().addWidget(self.row)
 
         self.fill()
         self.fill_column()
+        self.show_offset()
         self.apply.clicked.connect(self.set_selected)
         self.add.clicked.connect(self.add_index_plane)
+        self.combo.currentIndexChanged.connect(self.show_offset)
+        self.offset.textActivated.connect(self.offset_picked)
+        self.make.clicked.connect(self.make_wcs)
         panel._camWcsPlanes = self
+
+    def plane(self):
+        name = self.combo.currentData()
+        return self.job.Document.getObject(name) if name else None
+
+    def show_offset(self, *_):
+        """The work offset of the plane picked above: the WCS's is the job's unless it names one."""
+        plane = self.plane()
+        word = ""
+        if plane is not None:
+            word = model.wcs_offset(self.job) if plane == model.wcs_of(self.job) else model.normal_word(getattr(plane, "Fixture", ""))
+        self.offset.blockSignals(True)
+        self.offset.setEditText(word)
+        self.offset.blockSignals(False)
+
+    def offset_picked(self, text):
+        plane = self.plane()
+        if plane is None:
+            return
+        try:
+            word = model.set_offset(self.job, plane, text)
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            self.show_offset()
+            return
+        self.fill_column()
+        self.show_offset()
+        self.status.setText("%s is on work offset %s." % (plane.Label, word or model.wcs_offset(self.job)))
+
+    def make_wcs(self):
+        plane = self.plane()
+        if plane is None:
+            return
+        try:
+            model.make_wcs(self.job, plane)
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            return
+        self.job.Document.recompute()
+        self.fill(select=plane)
+        self.fill_column()
+        self.show_offset()
+        row = getattr(self.panel, "_camWcsRow", None)
+        if row is not None:
+            row.fill()
+            row.status.setText(describe(self.job))
+        self.status.setText(
+            "%s is the WCS: the home position (B0), on work offset %s." % (plane.Label, model.wcs_offset(self.job))
+        )
 
     def fill(self, select=None):
         wcs = model.wcs_of(self.job)
@@ -291,6 +363,7 @@ class WorkplanPlanes:
             self.status.setText(str(e))
             return
         self.fill(select=plane)
+        self.show_offset()
         row = getattr(self.panel, "_camWcsRow", None)
         if row is not None:
             row.fill()

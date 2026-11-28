@@ -56,55 +56,60 @@ views are relative to the WCS, so Top looks down on the face being cut. Masterca
 views work the same way. The GIF above keeps the camera on the part instead, to show that the
 part never moves.
 
-## Toolpaths on their own planes, and 4th-axis indexing (3.5D)
+## Toolpaths on their own planes, and 4th-axis indexing (3+1)
 
-As in Mastercam, each toolpath can be on its own plane. The Job editor's **Workplan** tab shows
-every operation's plane, how it lies to the WCS and its work offset. To put several
-operations on a plane at once, select them in the list, pick the plane and click **Set for
-Selected**.
+As in Mastercam, each toolpath can be on its own plane, and each plane on its own work offset.
+The Job editor's **Workplan** tab shows every operation's plane, how it lies to the WCS and its
+work offset, and works like a small Planes Manager:
+
+- **Plane** and **Set for Selected**: select operations in the list, pick a plane and put them
+  all on it at once.
+- **Work offset**: the picked plane's work offset. The WCS is the home position (B0), on the
+  job's own work offset (G54). Every other plane needs one of its own: the WCS's is refused,
+  and so is one already used by a plane with another zero.
+- **Make WCS**: make the picked plane the home position (B0), on the job's work offset.
+- **Add Index Plane**: a plane turned about the WCS by the angle you give, about X for an A
+  axis or about Y for a B axis; the choice follows the job's machine. About Y, 90 makes
+  *Right*, -90 *Left*, 180 *Bottom*; about X, 90 *Front*, -90 *Back*; any other angle *Y+30°*
+  and so on. It gets the next work offset the job does not use (G55, G56...) and follows the
+  WCS. Move its origin to wherever that face's zero is set.
 
 ![The Workplan tab with the Plane column](docs/images/workplan.png)
 
-On a 4th axis, **Add Index Plane** makes a plane turned about the WCS by the angle you give.
-It turns about X for an A axis or about Y for a B axis; the choice follows the job's machine.
-
-- About Y, 90 makes *Right*, -90 *Left* and 180 *Bottom*. About X, 90 makes *Front* (facing
-  the operator) and -90 *Back*. Any other angle gives *Y+30°*, *X-45°* and so on.
-- Each index plane is on a work offset of its own, the next one the job does not use: G55,
-  G56 and so on after the job's G54, as Mastercam numbers them.
-- An index plane starts at the WCS origin and follows the WCS. Move its origin to wherever you
-  set that face's work offset on the machine.
-
-One job then machines several faces of the part. Each index move is one line: the face's work
-offset and the rotary position. Each face's toolpath is written from that face's own zero:
+Every work offset is set on the machine with the rotary at 0 (B0). When the rotary indexes, the
+control moves the active work offset's zero about its own center of rotation; the post does no
+center-of-rotation math. Each index move is one line, the face's work offset and the rotary
+position, and each face's toolpath is written from that face's zero, in the machine's axes
+after the index. FreeCAD's Haas post switches the control's dynamic work offset off for the
+move and back on after it:
 
 ```
 G53 G0 Z0
+G255
 G0 G55 B-90.000
+G254
 (SIDE POCKET)
 G0 Z26.000
 G0 X0.000 Y57.500
-G0 Z24.000
-G1 X0.000 Y57.500 Z16.000
 ```
 
 Set the machine up in FreeCAD 26.3's **Machine Editor**:
 
 - A rotary axis, **B** turning about Y (0, 1, 0) or **A** about X (1, 0, 0), as part of the
   table, with its travel limits.
-- **Rotation strategy: Post transform** for the output above, from a control without dynamic
-  work offsets. FreeCAD 26.3 on its own refuses this strategy; CAM WCS writes it for jobs with
-  a WCS. A plane without a work offset of its own is cut under the WCS's, its toolpath turned
-  about the WCS origin, so for those, put the WCS origin on the rotary axis. If your control
-  does have dynamic work offsets or a tilted work plane command, **DWO** (Haas G254,
-  Fanuc G54.2) and **TWP** (Fanuc G68.2, Haas G268) post as FreeCAD writes them.
+- **Rotation strategy: DWO**: the control applies the center of rotation. FreeCAD's Haas post
+  writes `G255`/`G254` around each index move. Its Fanuc post writes nothing around it; put
+  your control's command (`G54.2 P1`, say) in the machine's Post-rotary move if it needs one.
+  **TWP** (Fanuc G68.2, Haas G268) posts as FreeCAD writes it. **Post transform**, where the
+  post would do the center-of-rotation math itself, is refused, as FreeCAD refuses it.
 - A **Pre-rotary move** that clears the tool before the table turns. FreeCAD's Haas post
   writes `G53 G0 Z0`.
 
 CAM WCS checks every index position: the plane must face the tool. With a single rotary axis,
 FreeCAD 26.3's own solver can pick a half turn the wrong way, which would cut from inside the
 table. In a job with a WCS, CAM WCS puts the right angle in its place, or refuses to post. It
-also refuses two planes on one work offset with different zeros.
+also refuses two planes on one work offset with different zeros, and any plane other than the
+WCS on the WCS's work offset.
 
 The CAM Simulator cuts straight down only, so it shows an indexed job one index position at a
 time. Uncheck operations in its list to choose which. The Report view names the ones left out.
