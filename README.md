@@ -43,8 +43,9 @@ They follow Mastercam's.
   the WCS origin. Another parallel plane, such as a second vise, needs a **Fixture** of its own
   (G55, G56 and so on) and posts from its origin under that work offset.
 - A work plane tilted to the WCS needs rotary axes. On a rotary machine, FreeCAD 26.3's own
-  rotary positioning works from the WCS. For a 3-axis machine, posting stops with a message
-  naming the operation and what to change.
+  rotary positioning works from the WCS's zero, or, for a plane with a **Fixture** of its own,
+  from that plane's origin under that work offset, set with the rotaries at 0. For a 3-axis
+  machine, posting stops with a message naming the operation and what to change.
 - When you change a job's WCS, the operations that were on it move to the new one.
 - A job without a WCS is posted exactly as FreeCAD posts it.
 

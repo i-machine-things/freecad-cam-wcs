@@ -189,6 +189,26 @@ def main():
         str(stock),
     )
     shot(mw, "simulator.png")
+
+    # planes with one tool axis are one index position, whichever way their X points
+    from types import SimpleNamespace
+
+    from cam_wcs import gui as wcs_gui
+
+    tilt = FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 32)
+    spun = tilt.multiply(FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 90))  # its +Z, X turned 90
+    planes = (("tilted", tilt), ("tilted, X turned", spun), ("level", FreeCAD.Rotation()))
+    fakes = [
+        SimpleNamespace(Label=name, Placement=wcs.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), r)))
+        for name, r in planes
+    ]
+    groups = wcs_gui.poses(wcs, fakes)
+    names = [[op.Label for op in members] for _, members in groups]
+    check(
+        "planes with one tool axis share an index position, the first one's turn its frame",
+        names == [["tilted", "tilted, X turned"], ["level"]] and groups[0][0].isSame(tilt, 1e-9),
+        str(names),
+    )
     FreeCADGui.Control.closeDialog()
     settle(10)
 

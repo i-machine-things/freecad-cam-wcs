@@ -236,9 +236,16 @@ def _own(postables):
             seen.add(id(item))
 
 
-def _clearances(job, wcs, postables):
+def _clearances(job, wcs, postables, retract=True):
     """Before a second fixture FreeCAD moves to the stock's top plus the clearance offset,
-    on the document's Z. In a job with a WCS the program's Z is the WCS's."""
+    on the document's Z. In a job with a WCS the program's Z is the WCS's: the job's work
+    offsets all have the WCS origin as their zero (model.home_offsets).
+
+    The move runs where the rotaries are, and a fixture change does not move them. After an
+    operation that left the table turned, a height measured from the WCS does not clear the
+    turned part, so the move is left out: FreeCAD commands the next operation's pose after
+    the change and brings the tool clear first, with the machine's Pre-Rotary Move. A
+    machine without one (retract False) cannot post such a job."""
     import Path
 
     bb = job.Stock.Shape.BoundBox
@@ -250,13 +257,30 @@ def _clearances(job, wcs, postables):
         for z in (bb.ZMin, bb.ZMax)
     )
     clearance = top + job.SetupSheet.ClearanceHeightOffset.Value
+    turned = None  # the operation that left the table turned, if the last one did
     for _, items in postables:
         for item in items:
+            if item.item_type == "operation" and item.source is not None:
+                placement = getattr(item.source, "Placement", None) or FreeCAD.Placement()
+                turned = None if model.is_parallel(model.relative(wcs, placement)) else item.source
+                continue
             if item.item_type != "fixture" or item.source is not None:
                 continue
             commands = item.path.Commands
-            if len(commands) > 1 and commands[1].Name in ("G0", "G00") and set(commands[1].Parameters) == {"Z"}:
+            if not (len(commands) > 1 and commands[1].Name in ("G0", "G00") and set(commands[1].Parameters) == {"Z"}):
+                continue
+            if turned is None:
                 item.path = Path.Path([commands[0], Path.Command("G0", {"Z": clearance})] + commands[2:])
+                continue
+            if not retract:
+                raise model.Refusal(
+                    "%s changes to work offset %s with the table still turned for %s, and the "
+                    "machine has no Pre-Rotary Move to bring the tool clear before the table turns "
+                    "back: a clearance height measured from the WCS does not clear the turned part. "
+                    "Set the machine's Pre-Rotary Move (Machine Editor, for example G53 G0 Z0)."
+                    % (job.Label, commands[0].Name, getattr(turned, "Label", "?"))
+                )
+            item.path = Path.Path([commands[0]] + commands[2:])
 
 
 @hook("Path.Post.Processor")
@@ -280,11 +304,15 @@ def _post(m):
     def refused(job, source, refusal):
         return CAMValueError(str(refusal), job=job, operation=source)
 
-    def frame_all(job, wcs, postables, rotary, legacy=False):
+    def frame_all(job, wcs, postables, rotary, legacy=False, retract=True):
         """Frame every operation item: post_frame's answer for each, refusals raised, one
-        Fixture word never used for two origins. Yields (item, shown, turn, fixture)."""
+        Fixture word never used for two origins. Yields (item, shown, turn, fixture).
+        retract: the machine has a Pre-Rotary Move."""
         _own(postables)
-        _clearances(job, wcs, postables)
+        try:
+            _clearances(job, wcs, postables, retract)
+        except model.Refusal as e:
+            raise refused(job, None, e)
         origins = {}
         for _, items in postables:
             for item in items:
@@ -313,9 +341,10 @@ def _post(m):
             if wcs is None:
                 return original(self, postables)
             rotary = self._rotation_strategy() is not None
+            retract = bool((getattr(self, "values", {}).get("PRE_ROTARY_MOVE") or "").strip())
             framed = []
             try:
-                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary):
+                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary, retract=retract):
                     if turn is not None:
                         item.path = PathUtil.applyPlacementToPath(turn, item.path)
                     item.data[FIXTURE_KEY] = fixture

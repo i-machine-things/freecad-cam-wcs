@@ -208,14 +208,17 @@ def _simulator(m):
 
 def poses(wcs, ops):
     """ops grouped by the way the machine holds the part for them, in order: [(turn, [op])].
-    turn is the rotation of their plane from the WCS: none for the WCS and planes parallel
-    to it, an index position otherwise."""
+    turn is the rotation of the first one's plane from the WCS: none for the WCS and planes
+    parallel to it, an index position otherwise. Planes with one tool axis (+Z) share an
+    index position whichever way their X points: the path of each is turned into the
+    group's frame when it is played."""
     groups = []
     for op in ops:
         rel = model.relative(wcs, op.Placement)
         turn = FreeCAD.Rotation() if model.is_parallel(rel) else rel.Rotation
+        axis = turn.multVec(model.Z)
         for rotation, members in groups:
-            if rotation.isSame(turn, 1e-9):
+            if rotation.multVec(model.Z).isEqual(axis, model.TILT_TOLERANCE):
                 members.append(op)
                 break
         else:

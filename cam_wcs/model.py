@@ -190,14 +190,24 @@ def _length(value):
     return FreeCAD.Units.Quantity(value, FreeCAD.Units.Length).UserString
 
 
+def home_offsets(job, wcs):
+    """The work offsets whose zero is the WCS origin: the WCS's own Fixture, and the job's
+    work offsets, which FreeCAD selects before each repetition of the program and follows
+    with a move to the clearance height, measured from the WCS."""
+    words = [_fixture(wcs).upper()] if _fixture(wcs) else []
+    return words + [f.upper() for f in job.Fixtures if f.upper() not in words]
+
+
 def post_frame(job, wcs, source, rotary, legacy=False):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
     Returns (shown, turn, fixture):
       shown   the Placement the post is to read for it: none (identity) for a work plane
-              parallel to the WCS, which posts from its own origin as plain 3-axis code, and
-              its placement relative to the WCS for a tilted one, which a rotary machine
-              reaches from the WCS;
+              parallel to the WCS, which posts from its own origin as plain 3-axis code; for
+              a tilted one, which a rotary machine indexes to, its turn from the WCS when its
+              plane has a Fixture of its own (it posts from its own origin, that work offset
+              set with the rotaries at 0), else its placement relative to the WCS (it posts
+              from the WCS's zero);
       turn    for a parallel plane whose X is turned from the WCS's: the turn that brings
               its path into the WCS's axes about its own origin, else None;
       fixture the WCS's Fixture for an operation that shares the WCS origin but whose own
@@ -212,8 +222,23 @@ def post_frame(job, wcs, source, rotary, legacy=False):
 
     if not is_parallel(rel):
         if rotary and not legacy:
-            # indexed: the rotaries turn the part about the WCS origin, under the WCS's offset
-            return rel, None, None if _fixture(plane) else _fixture(wcs)
+            fixture = _fixture(plane)
+            if fixture is None:
+                # indexed from the WCS's zero, under the WCS's work offset; the control moves
+                # that zero about its pivot as the rotaries turn
+                return rel, None, _fixture(wcs)
+            # indexed from its own origin, under its own work offset
+            home = home_offsets(job, wcs)
+            if fixture.upper() in home and rel.Base.Length > ORIGIN_TOLERANCE:
+                raise Refusal(
+                    "%s indexes from the origin of work plane %s, %s from the WCS origin, but "
+                    "%s's Fixture %s has the WCS origin as its zero (the job's work offsets: %s). "
+                    "Give %s a Fixture of its own, such as %s, or clear its Fixture to index "
+                    "from the WCS's zero."
+                    % (label, plane.Label, _length(rel.Base.Length), plane.Label, fixture,
+                       ", ".join(home), plane.Label, _next_fixture(home))
+                )
+            return FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation), None, None
         if plane is None:
             raise Refusal(
                 "%s has no work plane, so it is in the document's XY, which is tilted to %s's "
@@ -249,7 +274,7 @@ def post_frame(job, wcs, source, rotary, legacy=False):
             "current kind, or put the operation on %s." % (label, plane.Label, where, wcs.Label)
         )
     fixture = _fixture(plane)
-    used = [_fixture(wcs).upper()] if _fixture(wcs) else [f.upper() for f in job.Fixtures]
+    used = home_offsets(job, wcs)
     if fixture is None:
         raise Refusal(
             "%s posts from the origin of work plane %s, %s, so the machine needs a work offset "
@@ -258,9 +283,11 @@ def post_frame(job, wcs, source, rotary, legacy=False):
         )
     if fixture.upper() in used:
         raise Refusal(
-            "%s posts from the origin of work plane %s, %s, but %s's Fixture %s is the WCS's "
-            "work offset too. Give %s a Fixture of its own, such as %s."
-            % (label, plane.Label, where, plane.Label, fixture, plane.Label, _next_fixture(used))
+            "%s posts from the origin of work plane %s, %s, but %s's Fixture %s has the WCS "
+            "origin as its zero (the job's work offsets: %s). Give %s a Fixture of its own, "
+            "such as %s."
+            % (label, plane.Label, where, plane.Label, fixture, ", ".join(used), plane.Label,
+               _next_fixture(used))
         )
     return FreeCAD.Placement(), turn, None
 
@@ -281,17 +308,15 @@ def _legacy_fixture(job, label, plane, word):
 
 
 def own_origin(job, wcs, source):
-    """(Fixture word, origin in the WCS, plane label) for an operation that posts from its
-    own plane's origin (a parallel plane away from the WCS origin, under its own Fixture);
-    None for any other."""
+    """(Fixture word, origin in the WCS, plane label) for an operation whose plane, not the
+    WCS, names a Fixture of its own: that work offset's zero is the plane's origin, whether
+    the plane is parallel to the WCS or tilted to it. None for any other."""
     import Path.Base.Util as PathUtil
 
     plane = PathUtil.workplaneObjectForOp(source)
     if plane is None or plane == wcs or _fixture(plane) is None:
         return None
     rel = relative(wcs, getattr(source, "Placement", None) or FreeCAD.Placement())
-    if not is_parallel(rel) or rel.Base.Length <= ORIGIN_TOLERANCE:
-        return None
     return _fixture(plane).upper(), rel.Base, plane.Label
 
 
