@@ -266,14 +266,14 @@ def bar_shape():
     return s.removeSplitter()
 
 
-def fourth_axis(strategy):
-    """A VMC with a 4th axis: A turns the table about X."""
+def fourth_axis(strategy, axis="A"):
+    """A VMC with a 4th axis: A turns the table about X, B about Y."""
     from Machine.models.machine import AxisRole, Machine, RotaryAxis
 
     m = Machine(name="VMC with 4th axis")
-    m.rotary_axes["A"] = RotaryAxis(
-        name="A",
-        rotation_vector=Vector(1, 0, 0),
+    m.rotary_axes[axis] = RotaryAxis(
+        name=axis,
+        rotation_vector=Vector(1, 0, 0) if axis == "A" else Vector(0, 1, 0),
         min_limit=-360,
         max_limit=360,
         role=AxisRole.TABLE_ROTARY,
@@ -285,23 +285,26 @@ def fourth_axis(strategy):
     return m
 
 
-def build_indexed(doc):
-    """One job on the bar: WCS on its axis at its left end, the top pocket on the WCS, the
-    front pocket on an index plane turned +90 degrees about X, the back holes on one turned
-    -90. Returns (job, model, wcs, top, front, back)."""
+def build_indexed(doc, axis="X"):
+    """One job on the bar: WCS on its axis at its near end, the top pocket on the WCS, the
+    side pocket on an index plane turned +90 degrees, the holes on one turned -90. axis "X":
+    the bar along X for an A axis (front pocket, back holes); "Y": along Y for a B axis
+    (right pocket, left holes). Each index plane gets the next work offset: G55, G56.
+    Returns (job, model, wcs, top, side, holes)."""
     from cam_wcs import model as wcs_model
 
-    bar = doc.addObject("Part::Feature", "Bar")
+    bar = doc.addObject("Part::Feature", "Bar" if axis == "X" else "BarY")
     bar.Shape = bar_shape()
-    bar.Placement = Placement(BAR_AT, Rotation())
+    bar.Placement = Placement(BAR_AT, Rotation() if axis == "X" else Rotation(Vector(0, 0, 1), 90))
     doc.recompute()
-    job, model = make_job(doc, bar, "Indexed")
+    job, model = make_job(doc, bar, "Indexed" if axis == "X" else "Indexed B")
     wcs = wcs_model.create_wcs(job, origin=Vector(BAR_AT))
     doc.recompute()
+    out = Vector(0, -1, 0) if axis == "X" else Vector(1, 0, 0)
     top = pocket(job, model, "Top Pocket", face_at(model, BAR_AT.z + 16, small=600), ("5mm_Endmill", 1))
-    front = pocket(job, model, "Front Pocket", faces_facing(model, Vector(0, -1, 0))[1], top.ToolController)
-    back = drill(job, model, "Back Drill", ("5mm_Drill", 2))
-    wcs_model.set_plane([front], wcs_model.index_plane(job, 90))
-    wcs_model.set_plane([back], wcs_model.index_plane(job, -90))
+    side = pocket(job, model, "Side Pocket", faces_facing(model, out)[1], top.ToolController)
+    holes = drill(job, model, "Side Drill", ("5mm_Drill", 2))
+    wcs_model.set_plane([side], wcs_model.index_plane(job, 90, axis))
+    wcs_model.set_plane([holes], wcs_model.index_plane(job, -90, axis))
     doc.recompute()
-    return job, model, wcs, top, front, back
+    return job, model, wcs, top, side, holes

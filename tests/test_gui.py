@@ -212,7 +212,7 @@ def main():
     column = [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
     check(
         "it lists each operation's plane",
-        column == ["Indexed WCS (WCS)", "Indexed Front (X+90°)", "Indexed Back (X-90°)"],
+        column == ["Indexed WCS (WCS)", "Indexed Front (X+90°, G55)", "Indexed Back (X-90°, G56)"],
         str(column),
     )
     shot(panel.form, "workplan.png")
@@ -229,10 +229,15 @@ def main():
         top4.Workplane == back_plane and front4.Workplane == back_plane and column[0] == column[2],
         planes.status.text(),
     )
+    check("the index axis is X for a job without a B axis", planes.axis.currentData() == "X")
     planes.angle.setValue(45)
     planes.add.click()
     settle(20)
-    check("Add Index Plane makes one turned 45 degrees", planes.combo.currentText() == "Indexed X+45°", planes.status.text())
+    check(
+        "Add Index Plane makes one turned 45 degrees, on the next work offset",
+        planes.combo.currentText() == "Indexed X+45°" and "G57" in planes.status.text(),
+        planes.status.text(),
+    )
     panel.reject()
     settle(20)
     check(
@@ -255,7 +260,7 @@ def main():
     listed = mw.findChild(QtGui.QListWidget, "listOperations")
     for i in range(listed.count()):
         item = listed.item(i)
-        item.setCheckState(QtCore.Qt.Checked if item.text() == "Front Pocket" else QtCore.Qt.Unchecked)
+        item.setCheckState(QtCore.Qt.Checked if item.text() == "Side Pocket" else QtCore.Qt.Unchecked)
     settle(5)
     mw.findChild(QtGui.QToolButton, "toolButtonPlay").click()
     for _ in range(20):

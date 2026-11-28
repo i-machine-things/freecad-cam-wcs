@@ -59,44 +59,55 @@ part never moves.
 ## Toolpaths on their own planes, and 4th-axis indexing (3.5D)
 
 As in Mastercam, each toolpath can be on its own plane. The Job editor's **Workplan** tab shows
-every operation's plane, and puts several operations on a plane at once: select them in the
-list, pick the plane and click **Set for Selected**.
+every operation's plane, how it lies to the WCS and its work offset. To put several
+operations on a plane at once, select them in the list, pick the plane and click **Set for
+Selected**.
 
 ![The Workplan tab with the Plane column](docs/images/workplan.png)
 
-For a 4th axis along X, **Add Index Plane** makes a plane turned about the WCS's X axis by the
-angle you give: 90 makes *Front* (facing the operator), -90 *Back*, 180 *Bottom*, anything else
-*X+30°* and so on. An index plane keeps the WCS origin and follows the WCS if you move it. One
-job then machines several faces of the part, and the post turns the A axis between them:
+On a 4th axis, **Add Index Plane** makes a plane turned about the WCS by the angle you give.
+It turns about X for an A axis or about Y for a B axis; the choice follows the job's machine.
+
+- About Y, 90 makes *Right*, -90 *Left* and 180 *Bottom*. About X, 90 makes *Front* (facing
+  the operator) and -90 *Back*. Any other angle gives *Y+30°*, *X-45°* and so on.
+- Each index plane is on a work offset of its own, the next one the job does not use: G55,
+  G56 and so on after the job's G54, as Mastercam numbers them.
+- An index plane starts at the WCS origin and follows the WCS. Move its origin to wherever you
+  set that face's work offset on the machine.
+
+One job then machines several faces of the part. Each index move is one line: the face's work
+offset and the rotary position. Each face's toolpath is written from that face's own zero:
 
 ```
 G53 G0 Z0
-G0 A-90.000
-(FRONT POCKET)
+G0 G55 B-90.000
+(SIDE POCKET)
 G0 Z26.000
-G0 X57.500 Y0.000
+G0 X0.000 Y57.500
 G0 Z24.000
-G1 X57.500 Y0.000 Z16.000
+G1 X0.000 Y57.500 Z16.000
 ```
 
 Set the machine up in FreeCAD 26.3's **Machine Editor**:
 
-- A rotary axis **A** turning about X (1, 0, 0) as part of the table, with its travel limits.
-- The **Rotation strategy** your control supports:
-  - **Post transform**, for a control without dynamic work offsets. CAM WCS writes the A move,
-    then coordinates turned about the WCS origin, so put the WCS origin on the rotary axis (the
-    usual place for 4th-axis work). FreeCAD 26.3 on its own refuses this strategy.
-  - **DWO**, if the control has dynamic work offsets (Haas G254, Fanuc G54.2).
-  - **TWP**, for a tilted work plane command (Fanuc G68.2, Haas G268).
+- A rotary axis, **B** turning about Y (0, 1, 0) or **A** about X (1, 0, 0), as part of the
+  table, with its travel limits.
+- **Rotation strategy: Post transform** for the output above, from a control without dynamic
+  work offsets. FreeCAD 26.3 on its own refuses this strategy; CAM WCS writes it for jobs with
+  a WCS. A plane without a work offset of its own is cut under the WCS's, its toolpath turned
+  about the WCS origin, so for those, put the WCS origin on the rotary axis. If your control
+  does have dynamic work offsets or a tilted work plane command, **DWO** (Haas G254,
+  Fanuc G54.2) and **TWP** (Fanuc G68.2, Haas G268) post as FreeCAD writes them.
 - A **Pre-rotary move** that clears the tool before the table turns. FreeCAD's Haas post
   writes `G53 G0 Z0`.
 
 CAM WCS checks every index position: the plane must face the tool. With a single rotary axis,
 FreeCAD 26.3's own solver can pick a half turn the wrong way, which would cut from inside the
-table. In a job with a WCS, CAM WCS puts the right angle in its place, or refuses to post.
+table. In a job with a WCS, CAM WCS puts the right angle in its place, or refuses to post. It
+also refuses two planes on one work offset with different zeros.
 
-The CAM Simulator cuts one way only, so it shows an indexed job one index position at a time.
-Uncheck operations in its list to choose which. The Report view names the ones left out.
+The CAM Simulator cuts straight down only, so it shows an indexed job one index position at a
+time. Uncheck operations in its list to choose which. The Report view names the ones left out.
 
 ## Limits
 

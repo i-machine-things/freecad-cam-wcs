@@ -215,23 +215,29 @@ class WorkplanPlanes:
         self.angle.setDecimals(3)
         self.angle.setSuffix("°")
         self.angle.setValue(90.0)
+        self.axis = QtGui.QComboBox()
+        self.axis.setObjectName("camWcsTurnAxis")
+        self.axis.addItem("about X (A)", "X")
+        self.axis.addItem("about Y (B)", "Y")
+        self.axis.setCurrentIndex(self.axis.findData(model.index_axis(self.job)))
         self.add = QtGui.QPushButton("Add Index Plane")
         self.add.setObjectName("camWcsAddPlane")
         self.add.setToolTip(
-            "A plane turned this far about the WCS's X axis, with the WCS origin: an index\n"
-            "position of a 4th axis along X. On a machine without dynamic work offsets\n"
-            "(rotation strategy Post transform) the WCS origin must be on the rotary axis."
+            "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
+            "origin and a work offset of its own, the next the job does not use. Move its origin\n"
+            "to where that work offset is set on the machine."
         )
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
         self.status.setWordWrap(True)
         grid.addWidget(QtGui.QLabel("Plane"), 0, 0)
-        grid.addWidget(self.combo, 0, 1)
-        grid.addWidget(self.apply, 0, 2)
-        grid.addWidget(QtGui.QLabel("Turned about the WCS's X"), 1, 0)
+        grid.addWidget(self.combo, 0, 1, 1, 2)
+        grid.addWidget(self.apply, 0, 3)
+        grid.addWidget(QtGui.QLabel("Index plane"), 1, 0)
         grid.addWidget(self.angle, 1, 1)
-        grid.addWidget(self.add, 1, 2)
-        grid.addWidget(self.status, 2, 0, 1, 3)
+        grid.addWidget(self.axis, 1, 2)
+        grid.addWidget(self.add, 1, 3)
+        grid.addWidget(self.status, 2, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         panel.form.tabWorkplan.layout().addWidget(self.row)
 
@@ -280,7 +286,7 @@ class WorkplanPlanes:
     def add_index_plane(self):
         try:
             before = set(p.Name for p in model.workplanes_of(self.job))
-            plane = model.index_plane(self.job, self.angle.value())
+            plane = model.index_plane(self.job, self.angle.value(), self.axis.currentData())
         except model.Refusal as e:
             self.status.setText(str(e))
             return
@@ -289,7 +295,10 @@ class WorkplanPlanes:
         if row is not None:
             row.fill()
         made = plane.Name not in before
-        self.status.setText("%s %s." % (plane.Label, "made" if made else "is already there"))
+        offset = (getattr(plane, "Fixture", "") or "").strip()
+        self.status.setText(
+            "%s %s%s." % (plane.Label, "made" if made else "is already there", ", on work offset %s" % offset if offset else "")
+        )
 
 
 @hooks.hook("Path.Main.Gui.Job")

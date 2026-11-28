@@ -234,7 +234,7 @@ def main():
     jobs = {"Op1": op1, "Op2": op2, "Op3": op3}
     chain_stock(doc, op1, op2)
     chain_stock(doc, op2, op3)
-    indexed = build_indexed(doc)[0]
+    indexed = build_indexed(doc, axis="Y")[0]  # a B axis
     settle(20)
 
     # 1. the WCS row in Op2's Job editor
@@ -264,7 +264,8 @@ def main():
                 tabs.setCurrentIndex(i)
     planes = panel._camWcsPlanes
     planes.tree.topLevelItem(1).setSelected(True)
-    planes.combo.setCurrentIndex(planes.combo.findText("Indexed Front"))
+    planes.combo.setCurrentIndex(planes.combo.findText("Indexed B Right"))
+    planes.axis.setCurrentIndex(planes.axis.findData("Y"))
     settle(10)
     save(panel.form.grab(), "workplan.png")
     panel.reject()

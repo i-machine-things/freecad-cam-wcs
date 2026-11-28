@@ -295,27 +295,27 @@ def _post(m):
         processor._check_rotation_strategy = lambda strategy, item: None
         processor._pose_change_postables = base.__get__(processor, type(processor))
 
-    def frame_all(job, wcs, postables, rotary, legacy=False):
+    def frame_all(job, wcs, postables, rotary, legacy=False, indexing=False):
         """Frame every operation item: post_frame's answer for each, refusals raised, one
-        Fixture word never used for two origins. Yields (item, shown, turn, fixture)."""
+        work offset never used for two zeros. Yields (item, shown, turn, fixture)."""
         _own(postables)
         _clearances(job, wcs, postables)
-        origins = {}
+        zeros = {}
         for _, items in postables:
             for item in items:
                 if item.item_type != "operation" or item.source is None:
                     continue
                 try:
-                    shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary, legacy)
-                    own = model.own_origin(job, wcs, item.source)
+                    shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary, legacy, indexing)
+                    own = model.own_offset(job, wcs, item.source)
                     if own is not None:
-                        word, origin, label = own
-                        first = origins.setdefault(word, (origin, label))
-                        if (first[0] - origin).Length > model.ORIGIN_TOLERANCE:
+                        word, (origin, axis), label = own
+                        first = zeros.setdefault(word, (origin, axis, label))
+                        if (first[0] - origin).Length > model.ORIGIN_TOLERANCE or not first[1].isEqual(axis, 1e-6):
                             raise model.Refusal(
-                                "Work planes %s and %s both name Fixture %s, but their origins differ: "
-                                "one work offset can only have one zero. Give each its own Fixture."
-                                % (first[1], label, word)
+                                "Work planes %s and %s are both on work offset %s, but have different "
+                                "zeros: one work offset can only have one. Give each its own Fixture."
+                                % (first[2], label, word)
                             )
                 except model.Refusal as e:
                     raise refused(job, item.source, e)
@@ -329,11 +329,12 @@ def _post(m):
                 return original(self, postables)
             strategy = self._rotation_strategy()
             rotary = strategy is not None
-            if strategy is not None and strategy.value == "post_transform":
+            post_transform = strategy is not None and strategy.value == "post_transform"
+            if post_transform:
                 indexing(self)
             framed = []
             try:
-                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary):
+                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary, indexing=post_transform):
                     if turn is not None:
                         item.path = PathUtil.applyPlacementToPath(turn, item.path)
                     item.data[FIXTURE_KEY] = fixture
@@ -351,9 +352,39 @@ def _post(m):
                     self.__dict__.pop(name, None)  # back to the class's own, after indexing
             for item, _ in framed:
                 item.data["placed"] = True  # a legacy-style getPathWithPlacement() adds nothing
+            if post_transform:
+                index_lines(self, result)
             return result
 
         return _expand_workplane_frames
+
+    def index_lines(processor, sections):
+        """Each index move on one line, with the work offset it cuts under: G0 G55 B90.000.
+        A plane's own Fixture, selected just before the move, goes onto that line."""
+        for _, items in sections:
+            current = None
+            out = []
+            for item in items:
+                if item.item_type == "fixture" and item.path is not None and item.path.Commands:
+                    word = item.path.Commands[0]  # G55, or G54.1 with its P number
+                    current = " ".join(
+                        [word.Name.upper()] + ["%s%g" % (k, v) for k, v in word.Parameters.items()]
+                    )
+                if item.item_type == "rotation" and item.data.get("pose_change") and item.path is not None:
+                    if out and out[-1].item_type == "fixture" and out[-1].data.get("work_plane_fixture"):
+                        out.pop()  # its word goes onto the index line
+                    lines = []
+                    for command in item.path.Commands:
+                        words = " ".join(
+                            "%s%s" % (axis, processor._format_angle(angle))
+                            for axis, angle in command.Parameters.items()
+                        )
+                        lines.append(" ".join(word for word in ("G0", current, words) if word))
+                    line = processor._make_postable("Rotary positioning", "\n".join(lines), dict(item.data))
+                    out.append(line)
+                    continue
+                out.append(item)
+            items[:] = out
 
     def plane_fixture(original):
         def _plane_fixture_of(self, item):

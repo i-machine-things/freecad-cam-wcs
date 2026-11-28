@@ -6,8 +6,9 @@ wanted first.
 ## Done
 
 - **Assign toolpaths to planes, as in Mastercam.** The Job editor's Workplan tab shows each
-  operation's plane, puts several operations on a plane at once, and makes index planes turned
-  about the WCS's X for a 4th axis.
+  operation's plane and work offset, puts several operations on a plane at once, and makes
+  index planes turned about the WCS's X (A axis) or Y (B axis), each on a work offset of its
+  own; an index move posts as one line, `G0 G55 B90.000`.
 
 ## Simulate an indexed job in one run
 
@@ -31,8 +32,7 @@ work offset numbering).
 
 ## Planes from the tree
 
-Set the plane of operations selected in the model tree too, not only on the Workplan tab, and
-index planes about Y for a B axis.
+Set the plane of operations selected in the model tree too, not only on the Workplan tab.
 
 ## The older CAM Simulator
 
