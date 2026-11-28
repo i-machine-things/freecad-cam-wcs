@@ -82,6 +82,33 @@ def cuts(gcode, labels):
     return points
 
 
+def fixtures_while(gcode, label, others=()):
+    """{work offset: [cut points]} for the operation label, until the comment of one of the
+    others (the job's other operations): the G54-G59 word is modal."""
+    import re
+
+    names = set(others) | {label}
+    found, cur, fixture, active = {}, {}, None, False
+    for line in gcode.splitlines():
+        t = line.strip()
+        if t.startswith("("):
+            if t[1:-1] in names:
+                active = t[1:-1] == label
+            continue
+        words = t.split()
+        for w in words:
+            if re.fullmatch(r"G5[4-9](\.\d)?", w):
+                fixture = w
+            elif w[0] in "XYZ":
+                try:
+                    cur[w[0]] = float(w[1:])
+                except ValueError:
+                    pass
+        if active and words and words[0] in ("G1", "G2", "G3", "G81", "G82", "G83", "G73") and "Z" in cur:
+            found.setdefault(fixture, []).append((cur.get("X", 0.0), cur.get("Y", 0.0), cur["Z"]))
+    return found
+
+
 def bounds(pts):
     """(xmin, xmax, ymin, ymax, zmin, zmax)"""
     return tuple(round(f(p[i] for p in pts), 3) for i in range(3) for f in (min, max))
@@ -134,6 +161,9 @@ def main():
     pocket1 = pocket(op1, m1, "Op1 Pocket", face_at(m1, AT.z + 20, small=2500), ("5mm_Endmill", 1))
     doc.recompute()
     check("a job without a WCS posts exactly as FreeCAD does", post(op1) == unhooked_post(op1))
+    hooks.POST_STATE["ready"] = False
+    check("with the post hooks not in place, a job without a WCS still posts", refusal(op1) is None)
+    hooks.POST_STATE["ready"] = True
 
     corner = AT + Vector(0, 0, 30)
     job, plane, created = model.wcs_from_selection(doc, [Sel(m1, [vertex_at(m1, corner)])])
@@ -141,6 +171,25 @@ def main():
     check("a vertex makes a new WCS on the right job", job == op1 and created, plane.Label)
     check("its origin is the vertex", (plane.Placement.Base - corner).Length < 1e-6, str(plane.Placement))
     check("the pocket follows the WCS", pocket1.Workplane == plane)
+    hooks.POST_STATE["ready"] = False
+    message = refusal(op1) or ""
+    check("but a job with a WCS is refused", "CAM WCS cannot post" in message, message[:120])
+    hooks.POST_STATE["ready"] = True
+    planes = len(model.workplanes_of(op1))
+    try:
+        model.wcs_from_selection(
+            doc,
+            [Sel(m1, [face_at(m1, AT.z + 30), vertex_at(m1, corner), edge_between(m1, corner, corner - Vector(0, 0, 30))])],
+            job=op1,
+        )
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check(
+        "an X edge across the face is refused, and leaves no work plane behind",
+        "Z" in message and len(model.workplanes_of(op1)) == planes and model.wcs_of(op1) == plane,
+        message,
+    )
     g1 = post(op1)
     open(os.path.join(OUT, "op1.ngc"), "w").write(g1)
     b = bounds(cuts(g1, ["Op1 Pocket"])["Op1 Pocket"])
@@ -225,15 +274,33 @@ def main():
     b = bounds(cuts(g3, ["Vise2 Pocket"]).get("Vise2 Pocket", [(0, 0, 0)]))
     check(
         "the vise op posts from its own origin under G55",
-        "G55" in lines
-        and lines.index("G55") < lines.index("(Vise2 Pocket)")
+        set(fixtures_while(g3, "Vise2 Pocket", ["Op2 Pocket", "Op2 Drill"])) == {"G55"}
+        and set(fixtures_while(g3, "Op2 Pocket", ["Op2 Drill", "Vise2 Pocket"])) == {"G54"}
         and near(b[:5], (32.5 - 150, 67.5 - 150, 27.5, 52.5, -8.0)),
-        str(b),
+        "%s %s" % (sorted(fixtures_while(g3, "Vise2 Pocket", ["Op2 Pocket", "Op2 Drill"])), b),
     )
     message = refusal(op2, "linuxcnc_legacy") or ""
     check("the legacy post refuses a plane's own origin", "legacy" in message, message[:160])
+    vise3 = PathWorkplane.createWorkplane(
+        op2, label="Vise 3", placement=Placement(wcs2.Placement.Base + Vector(300, 0, 0), wcs2.Placement.Rotation)
+    )
+    vise3.Fixture = "G55"
+    pocket5 = pocket(op2, m2, "Vise3 Pocket", face_at(m2, AT.z + 8, small=1300), pocket2.ToolController)
+    pocket5.Workplane = vise3
+    doc.recompute()
+    message = refusal(op2) or ""
+    check("one Fixture on two plane origins is refused", "both name Fixture G55" in message, message[:160])
+    doc.removeObject(pocket5.Name)
     doc.removeObject(pocket3.Name)
     doc.recompute()
+    wcs2.Fixture = "G55"
+    message = refusal(op2, "linuxcnc_legacy") or ""
+    check("a legacy post refuses the WCS's own Fixture", "legacy" in message and "G55" in message, message[:160])
+    op2.Fixtures = ["G55"]
+    message = refusal(op2, "linuxcnc_legacy")
+    check("unless the job's work offset is that Fixture", message is None, message or "")
+    op2.Fixtures = ["G54"]
+    wcs2.Fixture = ""
 
     # --- refusals ---------------------------------------------------------------------------
     pocket2.Workplane = None
@@ -278,6 +345,29 @@ def main():
         near(b[:5], (22.5, 57.5, -52.5, -17.5, -10.0)),
         str(b),
     )
+    order = turned.OrderOutputBy
+    turned.Fixtures = ["G54", "G55"]
+    turned.OrderOutputBy = "Tool"
+    doc.recompute()
+    g5 = post(turned)
+    open(os.path.join(OUT, "turned-two-fixtures.ngc"), "w").write(g5)
+    lines = [line.strip() for line in g5.splitlines()]
+    after = lines[lines.index("G55") + 1] if "G55" in lines else ""
+    clearance = 1.0 + turned.SetupSheet.ClearanceHeightOffset.Value  # the stock's top is Z1 in the WCS
+    check(
+        "a later fixture's clearance move is in the WCS's Z",
+        after.startswith("G0 Z") and abs(float(after[4:]) - clearance) < 1e-3,
+        after,
+    )
+    each = fixtures_while(g5, "Turned Pocket")
+    check(
+        "each fixture's repetition is cut alike (turned once, not twice)",
+        set(each) == {"G54", "G55"} and bounds(each["G54"]) == bounds(each["G55"]),
+        str({k: bounds(v) for k, v in each.items()}),
+    )
+    turned.Fixtures = ["G54"]
+    turned.OrderOutputBy = order
+    doc.recompute()
 
     # --- Op3: an odd angle, the part clamped with its 32 degree bevel level -----------------
     op3, m3, wcs3, face3, pocket3 = build_op3(doc, part)

@@ -21,7 +21,8 @@ one model that never moves, each posted as plain 3-axis code from its own zero.
    The **WCS** button in the CAM toolbar, next to **Work Plane**, does the same from the
    selection: a work plane of the job, a planar face (plus a vertex and an edge), or a vertex
    alone for a WCS parallel to the document's XY at that point (handy for Op1's corner).
-2. Add operations. New ones start on the WCS.
+2. Add operations. A new one starts on the work plane of the operation before it, as FreeCAD
+   does, and on the WCS when there is none.
 3. Post. The G-code is written from the WCS. For Op2 that means "as if lying flat": Z0 on the
    bottom face, the pocket and holes where they are on the flipped part, and no rotary words.
 4. For the next setup, create another job on the same model. With the
@@ -72,8 +73,9 @@ What's next is in the [roadmap](ROADMAP.md).
 - `tests/run_tests.sh [FreeCADCmd]` runs the headless tests. They check the G-code FreeCAD's own
   posts write.
 - `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor row and the simulator.
-- `[SHOW=1] docs/make_screenshots.sh [FreeCAD]` remakes the pictures. It needs ffmpeg and the
-  In-process Stock add-on.
+- `[SHOW=1] docs/make_screenshots.sh [FreeCAD]` remakes the pictures. It needs ffmpeg and a
+  checkout of the In-process Stock add-on, next to this one (`../freecad-inprocess-stock`) or
+  wherever `INPROCESS_STOCK` points.
 
 ## License
 

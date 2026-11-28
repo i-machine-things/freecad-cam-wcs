@@ -206,22 +206,49 @@ def _simulator(m):
     hooks.replaced(m.CAMSimulation, "SimPlay", play)
 
 
+def poses(wcs, ops):
+    """ops grouped by the way the machine holds the part for them, in order: [(turn, [op])].
+    turn is the rotation of their plane from the WCS: none for the WCS and planes parallel
+    to it, an index position otherwise."""
+    groups = []
+    for op in ops:
+        rel = model.relative(wcs, op.Placement)
+        turn = FreeCAD.Rotation() if model.is_parallel(rel) else rel.Rotation
+        for rotation, members in groups:
+            if rotation.isSame(turn, 1e-9):
+                members.append(op)
+                break
+        else:
+            groups.append((turn, [op]))
+    return groups
+
+
 def _play_in_wcs(m, sim, wcs):
-    """FreeCAD's SimPlay with the stock, the model and every path expressed in the WCS. The
-    simulator cuts along its own Z only, and in this job the machine's Z is the WCS's: so the
-    simulator shows the part as it sits on the machine. The document's model does not move."""
-    to_wcs = wcs.Placement.inverse()
-    sim.SetupSimulation()
+    """FreeCAD's SimPlay with the stock, the model and every path expressed in the frame the
+    machine holds the part in: the WCS, or for an indexed job the WCS turned to one index
+    position. The simulator cuts along its own Z only, so it shows the part as it sits on the
+    machine, one index position at a time; the document's model does not move."""
+    sim.SetupSimulation()  # the operations checked in the panel: sim.activeOps
+    groups = poses(wcs, sim.activeOps)
+    turn, ops = groups[0] if groups else (FreeCAD.Rotation(), [])
+    if len(groups) > 1:
+        skipped = [op.Label for _, members in groups[1:] for op in members]
+        FreeCAD.Console.PrintWarning(
+            "CAM WCS: the simulator cuts straight down only, so it shows one index position at a "
+            "time: %s. Uncheck operations to see another; not shown: %s.\n"
+            % (", ".join(op.Label for op in ops), ", ".join(skipped))
+        )
+    to_frame = wcs.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), turn)).inverse()
     sim.millSim.ResetSimulation(FreeCADGui.getDocument(sim.job.Document))
-    for op in sim.activeOps:
+    for op in ops:
         controller = m.PathDressup.toolController(op)
         tool = controller.Tool
         profile = sim.GetToolProfile(tool, 0.5)
         sim.millSim.AddTool(profile, controller.ToolNumber, tool.Diameter, 1)
-        rel = to_wcs.multiply(op.Placement)
+        rel = to_frame.multiply(op.Placement)
         path = op.Path if rel.isIdentity(1e-9) else m.PathUtil.applyPlacementToPath(rel, op.Path)
         for cmd in m.PostUtils.cannedCycleTerminator(path).Commands:
             sim.millSim.AddCommand(cmd)
-    sim.millSim.BeginSimulation(model.moved(sim.stock, to_wcs), sim.quality)
+    sim.millSim.BeginSimulation(model.moved(sim.stock, to_frame), sim.quality)
     if sim.baseShape is not None:
-        sim.millSim.SetBaseShape(model.moved(sim.baseShape, to_wcs), 1)
+        sim.millSim.SetBaseShape(model.moved(sim.baseShape, to_frame), 1)

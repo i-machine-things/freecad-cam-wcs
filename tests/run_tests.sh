@@ -15,4 +15,6 @@ HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=
     timeout 600 "$FC" "$REPO/tests/test_model.py" </dev/null >"$H/test.log" 2>&1 || status=$?
 grep -E '^(PASS|FAIL)|pass, |Error|Traceback|  File|^\w+Error' "$H/test.log" || cat "$H/test.log"
 echo "G-code and test document: $H"
+# a run that stops early prints no summary: that is a failure too
+grep -qE '^[0-9]+ pass, 0 fail$' "$H/test.log" || { [ $status = 0 ] && status=1; }
 exit $status

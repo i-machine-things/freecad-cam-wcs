@@ -153,8 +153,24 @@ def _operations(m):
 
         return _warnIfUnreachableByIndexing
 
+    def frame_setup(original):
+        def _setup_workplane_transform(self, obj, warn=True):
+            result = original(self, obj, warn)
+            if warn and hasattr(obj, "Workplane"):
+                import Path.Base.Util as PathUtil
+
+                axis = PathUtil.workplaneForOp(obj).Rotation.multVec(model.Z)
+                # FreeCAD checks only planes tilted to the document's Z; one level with it
+                # may be tilted to the WCS all the same
+                if axis.isEqual(model.Z, model.TILT_TOLERANCE) and model.tool_axis_in_wcs(obj, axis) is not None:
+                    self._warnIfUnreachableByIndexing(obj, axis)
+            return result
+
+        return _setup_workplane_transform
+
     replaced(m.ObjectOp, "setDefaultValues", default_values)
     replaced(m.ObjectOp, "_warnIfUnreachableByIndexing", reachability)
+    replaced(m.ObjectOp, "_setup_workplane_transform", frame_setup)
 
 
 # --- the post-processor --------------------------------------------------------------------
@@ -198,10 +214,55 @@ POST_NEEDS = {
     ),
     "WrapperPost": ("_place_operations", "_refuse_tilted_operations"),
 }
+# Until every post hook is in place, a job with a WCS is refused rather than posted from the
+# document's origin.
+POST_STATE = {"ready": False, "why": "its hooks into the post-processor were not applied"}
+
+
+def _own(postables):
+    """Each operation item once. FreeCAD's post list repeats one item for every fixture
+    when it orders by tool or by operation; framing it twice would turn its path twice.
+    A repeat gets a copy of its own, its data included."""
+    import dataclasses
+
+    seen = set()
+    for _, items in postables:
+        for i, item in enumerate(items):
+            if item.item_type != "operation":
+                continue
+            if id(item) in seen:
+                item = dataclasses.replace(item, data=dict(item.data))
+                items[i] = item
+            seen.add(id(item))
+
+
+def _clearances(job, wcs, postables):
+    """Before a second fixture FreeCAD moves to the stock's top plus the clearance offset,
+    on the document's Z. In a job with a WCS the program's Z is the WCS's."""
+    import Path
+
+    bb = job.Stock.Shape.BoundBox
+    to_wcs = wcs.Placement.inverse()
+    top = max(
+        to_wcs.multVec(FreeCAD.Vector(x, y, z)).z
+        for x in (bb.XMin, bb.XMax)
+        for y in (bb.YMin, bb.YMax)
+        for z in (bb.ZMin, bb.ZMax)
+    )
+    clearance = top + job.SetupSheet.ClearanceHeightOffset.Value
+    for _, items in postables:
+        for item in items:
+            if item.item_type != "fixture" or item.source is not None:
+                continue
+            commands = item.path.Commands
+            if len(commands) > 1 and commands[1].Name in ("G0", "G00") and set(commands[1].Parameters) == {"Z"}:
+                item.path = Path.Path([commands[0], Path.Command("G0", {"Z": clearance})] + commands[2:])
 
 
 @hook("Path.Post.Processor")
 def _post(m):
+    POST_STATE["ready"] = False
+    _guard_exports(m)
     missing = [
         "%s.%s" % (cls, name)
         for cls, names in POST_NEEDS.items()
@@ -209,7 +270,7 @@ def _post(m):
         if not hasattr(getattr(m, cls, None), name)
     ]
     if missing:
-        _refuse_posting(m, missing)
+        POST_STATE["why"] = "this FreeCAD's post-processor has changed (%s missing)" % ", ".join(missing)
         raise RuntimeError("this FreeCAD's post-processor has no %s" % ", ".join(missing))
 
     import Path.Base.Util as PathUtil
@@ -218,6 +279,32 @@ def _post(m):
 
     def refused(job, source, refusal):
         return CAMValueError(str(refusal), job=job, operation=source)
+
+    def frame_all(job, wcs, postables, rotary, legacy=False):
+        """Frame every operation item: post_frame's answer for each, refusals raised, one
+        Fixture word never used for two origins. Yields (item, shown, turn, fixture)."""
+        _own(postables)
+        _clearances(job, wcs, postables)
+        origins = {}
+        for _, items in postables:
+            for item in items:
+                if item.item_type != "operation" or item.source is None:
+                    continue
+                try:
+                    shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary, legacy)
+                    own = model.own_origin(job, wcs, item.source)
+                    if own is not None:
+                        word, origin, label = own
+                        first = origins.setdefault(word, (origin, label))
+                        if (first[0] - origin).Length > model.ORIGIN_TOLERANCE:
+                            raise model.Refusal(
+                                "Work planes %s and %s both name Fixture %s, but their origins differ: "
+                                "one work offset can only have one zero. Give each its own Fixture."
+                                % (first[1], label, word)
+                            )
+                except model.Refusal as e:
+                    raise refused(job, item.source, e)
+                yield item, shown, turn, fixture
 
     def expand(original):
         def _expand_workplane_frames(self, postables):
@@ -228,19 +315,12 @@ def _post(m):
             rotary = self._rotation_strategy() is not None
             framed = []
             try:
-                for _, items in postables:
-                    for item in items:
-                        if item.item_type != "operation" or item.source is None:
-                            continue
-                        try:
-                            shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary)
-                        except model.Refusal as e:
-                            raise refused(job, item.source, e)
-                        if turn is not None:
-                            item.path = PathUtil.applyPlacementToPath(turn, item.path)
-                        item.data[FIXTURE_KEY] = fixture
-                        framed.append((item, item.source))
-                        item.source = _Framed(item.source, shown)
+                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary):
+                    if turn is not None:
+                        item.path = PathUtil.applyPlacementToPath(turn, item.path)
+                    item.data[FIXTURE_KEY] = fixture
+                    framed.append((item, item.source))
+                    item.source = _Framed(item.source, shown)
                 result = original(self, postables)
             except m.CAMError as e:
                 if isinstance(getattr(e, "operation", None), _Framed):
@@ -326,11 +406,7 @@ def _post(m):
             wcs = model.wcs_of(job)
             if wcs is None:
                 return original(postables)
-            for item in ops:
-                try:
-                    _, turn, _ = model.post_frame(job, wcs, item.source, rotary=False, legacy=True)
-                except model.Refusal as e:
-                    raise refused(job, item.source, e)
+            for item, _, turn, _ in list(frame_all(job, wcs, postables, rotary=False, legacy=True)):
                 if turn is not None:
                     item.path = PathUtil.applyPlacementToPath(turn, item.path)
                 item.data["placed"] = True
@@ -343,23 +419,26 @@ def _post(m):
     replaced(PostProcessor, "_rotaries_move_between_operations", rotaries_move)
     replaced(WrapperPost, "_refuse_tilted_operations", legacy_refuse)
     replaced(WrapperPost, "_place_operations", legacy_place)
+    POST_STATE["ready"] = True
 
 
-def _refuse_posting(m, missing):
-    """FreeCAD's post-processor is not the one CAM WCS knows: refuse to post a Job with a
-    WCS, which it would post from the document's origin."""
-    error = getattr(m, "CAMValueError", RuntimeError)
+def _guard_exports(m):
+    """Installed before the other post hooks: until they are all in place, posting a job
+    with a WCS is refused, since FreeCAD would post it from the document's origin. Jobs
+    without a WCS post as ever."""
+    error = getattr(m, "CAMValueError", None)
 
     def guard(original):
         def export(self, *args, **kwargs):
             job = getattr(self, "_job", None)
-            if model.wcs_of(job) is not None:
-                message = (
-                    "CAM WCS cannot post %s: this FreeCAD's post-processor has changed (%s "
-                    "missing). Clear the job's Work Coordinate System or update CAM WCS."
-                    % (job.Label, ", ".join(missing))
+            if not POST_STATE["ready"] and model.wcs_of(job) is not None:
+                message = "CAM WCS cannot post %s: %s. Clear the job's Work Coordinate System, or update CAM WCS." % (
+                    job.Label,
+                    POST_STATE["why"],
                 )
-                raise error(message, job=job) if error is not RuntimeError else error(message)
+                if error is not None:
+                    raise error(message, job=job)
+                raise RuntimeError(message)
             return original(self, *args, **kwargs)
 
         return export
