@@ -436,11 +436,12 @@ def main():
     )
 
     # --- 3.5D: one job on a 4th axis, each toolpath on its own plane, each plane on a work
-    # offset of its own that holds the rotary's position and the plane's zero (set at the
-    # machine); the program never positions the rotary: each index is G0 G55 A0.000
+    # offset of its own. Rotation strategy None: the work offset holds the rotary's position and
+    # the plane's zero (set at the machine); the program never positions the rotary: each index
+    # is G0 G55 A0.000
     from Machine.models.machine import RotationStrategy
 
-    def fourth(strategy=RotationStrategy.DWO, axis="A"):
+    def fourth(strategy=RotationStrategy.NONE, axis="A"):
         return fourth_axis(strategy, axis)
 
     def index_moves(gcode, axis="A"):
@@ -498,15 +499,10 @@ def main():
     drilled = sorted({(round(x, 3), round(y, 3) + 0.0, round(z, 3)) for x, y, z in got["Side Drill"]})
     check("back holes: X 95 and 105, Y0, Z10", drilled == [(95.0, 0.0, 10.0), (105.0, 0.0, 10.0)], str(drilled))
 
-    same = [
-        post(job4, "haas", fourth(strategy)) == haas
-        for strategy in (RotationStrategy.TWP, RotationStrategy.POST_TRANSFORM, RotationStrategy.NONE)
-    ]
-    check("the machine's rotation strategy plays no part", all(same), str(same))
     plain = post(job4, "haas")
     check(
-        "nor does a rotary on the machine: without one, the turn of the planes names it (A)",
-        index_moves(plain) == moves,
+        "a machine without a rotary writes the same: the turn of the planes names it (A)",
+        plain == haas,
         str(index_moves(plain)),
     )
     fanuc = post(job4, "fanuc", fourth())
@@ -571,6 +567,58 @@ def main():
     wcs4.AttachmentOffset = Placement()
     doc.recompute()
 
+    # --- rotation strategy DWO: the post programs the rotary from the WCS, the control applies
+    # its center of rotation; every work offset set with the rotary at 0
+    dwo = fourth(RotationStrategy.DWO)
+    haas_dwo = post(job4, "haas", dwo)
+    open(os.path.join(OUT, "indexed-haas-dwo.ngc"), "w").write(haas_dwo)
+    got_d = indexed(haas_dwo, labels4)
+    lines = [line.strip() for line in haas_dwo.splitlines()]
+    a_front, a_back = got_d["Side Pocket"][0], got_d["Side Drill"][0]
+    check(
+        "DWO: the front and back a quarter turn either way (FreeCAD's solver alone gives A-90 twice)",
+        got_d["Top Pocket"][0] == {0.0}
+        and len(a_front) == 1 and len(a_back) == 1
+        and abs(abs(min(a_front)) - 90) < 1e-3 and min(a_front) == -min(a_back),
+        "front %s back %s" % (a_front, a_back),
+    )
+    moves = index_moves(haas_dwo)
+    check(
+        "DWO: each index one line with its work offset and its angle",
+        moves == ["G0 G54 A0.000", "G0 G55 A%.3f" % min(a_front), "G0 G56 A%.3f" % min(a_back)],
+        str(moves),
+    )
+    turned_up = lines.index(moves[1])
+    check(
+        "DWO on Haas: the dynamic work offset off for the move and on after it",
+        lines[turned_up - 1] == "G255" and lines[turned_up + 1] == "G254" and lines[turned_up - 2] != "G55",
+        str(lines[turned_up - 3 : turned_up + 2]),
+    )
+    check(
+        "DWO: each face from its own zero, the same coordinates",
+        all(near(bounds(got_d[k][1]), bounds(got[k])) for k in labels4),
+    )
+    fanuc_dwo = post(job4, "fanuc", dwo)
+    check(
+        "DWO on Fanuc: the same lines, nothing around them",
+        index_moves(fanuc_dwo) == moves and "G254" not in fanuc_dwo,
+        str(index_moves(fanuc_dwo)),
+    )
+    front_plane.Fixture = ""
+    wcs4.Fixture = "G57"
+    moves = index_moves(post(job4, "haas", dwo))
+    check(
+        "DWO: a plane without a work offset of its own is cut under the WCS's",
+        moves == ["G0 G57 A0.000", "G0 G57 A%.3f" % min(a_front), "G0 G56 A%.3f" % min(a_back)],
+        str(moves),
+    )
+    front_plane.Fixture = "G55"
+    wcs4.Fixture = ""
+    twp = post(job4, "haas", fourth(RotationStrategy.TWP))
+    check("TWP posts as FreeCAD writes it: the plane declared to the control", "G268" in twp)
+    message = refusal_of(job4, "haas", fourth(RotationStrategy.POST_TRANSFORM)) or ""
+    check("post transform stays refused, as FreeCAD refuses it", "post-transform" in message, message[:120])
+
     # --- work offsets as the Planes Manager sets them -------------------------------------------
     def offset_refusal(plane, word):
         try:
@@ -602,7 +650,7 @@ def main():
         == ["Indexed B WCS (WCS, G54)", "Indexed B Right (Y+90°, G55)", "Indexed B Left (Y-90°, G56)"],
         str([model.plane_summary(job5, op) for op in job5.Operations.Group]),
     )
-    gb = post(job5, "haas", fourth(axis="B"))
+    gb = post(job5, "haas", fourth(axis="B"))  # rotation strategy None: B0
     open(os.path.join(OUT, "indexed-b-haas.ngc"), "w").write(gb)
     moves = index_moves(gb, "B")
     check(

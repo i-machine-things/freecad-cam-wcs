@@ -191,19 +191,34 @@ def _length(value):
     return FreeCAD.Units.Quantity(value, FreeCAD.Units.Length).UserString
 
 
-def post_frame(job, wcs, source, legacy=False, machine=None):
+def index_mode(strategy):
+    """How the job's rotary is posted, from its machine's rotation strategy (as FreeCAD's
+    post reads it: None without rotary axes):
+      "offsets"     None, or no rotary: each plane's work offset holds the rotary's position
+                    and the plane's zero, set at the machine; every index is G0 G55 B0;
+      "programmed"  DWO or TWP (post transform is refused, as FreeCAD refuses it): the post
+                    positions the rotary from the WCS, as FreeCAD does."""
+    value = getattr(strategy, "value", strategy)
+    return "offsets" if value in (None, "none") else "programmed"
+
+
+def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
-    Every plane of the job is on a work offset of its own, which holds the rotary's position
-    and the plane's zero, set at the machine: the program never positions the rotary (it
-    writes B0 with each work offset) and does no center-of-rotation math.
+    mode "offsets" (index_mode): every plane is on a work offset of its own, which holds the
+    rotary's position and the plane's zero, set at the machine; the program never positions
+    the rotary (it writes B0 with each work offset) and does no center-of-rotation math.
+    mode "programmed": the post positions the rotary from the WCS; the control applies its
+    center of rotation (DWO) or the tilted plane (TWP).
 
     Returns (shown, turn, fixture):
-      shown   the Placement the post is to read for it: none (identity), always; its path is
-              written from its own plane's zero;
+      shown   the Placement the post is to read for it: none (identity) for a plane posted from
+              its own zero without a programmed rotary; for a turned plane with a programmed
+              rotary, its turn from the WCS (from its own zero, on its own work offset) or its
+              placement from the WCS (from the WCS's zero);
       turn    the turn about Z that brings its path into the machine's axes about its own
-              origin: a parallel plane's turned X, or a turned plane's X as the rotary leaves
-              it; else None;
+              origin: a parallel plane's turned X, or with "offsets" a turned plane's X as the
+              rotary leaves it; else None;
       fixture the WCS's Fixture for an operation that shares the WCS origin but whose own
               plane names none, else None (the plane's own, or the Job's, applies).
     Raises Refusal when the operation cannot be posted in this job as it is set up."""
@@ -223,9 +238,16 @@ def post_frame(job, wcs, source, legacy=False, machine=None):
         if legacy:
             raise Refusal(
                 "%s is on work plane %s, turned from %s's WCS %s, and a legacy post-processor "
-                "cannot select the work offset that holds its rotary position. Use a "
-                "post-processor of the current kind." % (label, plane.Label, job.Label, wcs.Label)
+                "cannot index to it. Use a post-processor of the current kind."
+                % (label, plane.Label, job.Label, wcs.Label)
             )
+        if mode == "programmed":
+            if _fixture(plane):
+                # its own work offset, set with the rotary at 0: the control moves that zero
+                # about its center of rotation; the path from it, in the machine's axes
+                return FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation), None, None
+            # under the WCS's work offset: from the WCS's zero, which the control moves
+            return rel, None, _fixture(wcs)
         if _fixture(plane) is None:
             raise Refusal(
                 "%s is on work plane %s, turned from %s's WCS %s. Each plane needs a work offset of "
@@ -524,6 +546,62 @@ def index_plane(job, degrees, axis="X"):
     plane.Fixture = fixture
     job.Document.recompute()
     return plane
+
+
+def faces_tool(chain, positions, tool_axis):
+    """Whether the rotaries at positions turn tool_axis (a plane's +Z, in the WCS) to the
+    tool: the table's turn of it lands where the head points the tool, +Z without a head."""
+    from Machine.models.machine import AxisRole
+    from Path.Base.Generator import rotation
+
+    table = [a for a in chain if a.role == AxisRole.TABLE_ROTARY]
+    head = [a for a in chain if a.role != AxisRole.TABLE_ROTARY]
+    achieved = rotation.compute_rotation_matrix(head, positions).multVec(Z) if head else Z
+    target = rotation.compute_rotation_matrix(table, positions).multVec(tool_axis) if table else tool_axis
+    return (achieved - target).Length < 1e-6
+
+
+def _single_axis_angles(axis, tool_axis):
+    """Angles that may turn tool_axis to the tool about one rotary axis: the signed angle
+    between them about the axis, either sign (the check decides), a turn either way."""
+    from Machine.models.machine import AxisRole
+
+    a = FreeCAD.Vector(axis.rotation_vector).normalize()
+    u, v = (tool_axis, Z) if axis.role == AxisRole.TABLE_ROTARY else (Z, tool_axis)
+    u = u - a * a.dot(u)
+    v = v - a * a.dot(v)
+    if u.Length < 1e-9 or v.Length < 1e-9:
+        return []
+    base = math.degrees(math.atan2(a.dot(u.cross(v)), u.dot(v)))
+    return [sign * base + 360.0 * k for sign in (1, -1) for k in (-2, -1, 0, 1, 2)]
+
+
+def checked_pose(chain, placement, positions, reason, current=None):
+    """FreeCAD 26.3's solver for a single rotary axis takes a half turn for the same position,
+    which turns the plane away from the tool: the cut would come from inside the table. So
+    every pose is checked, and for one axis the angle that does face the tool is worked out,
+    within the axis's limits, nearest where it is. Returns (positions, reason), as the
+    post's _solve_pose does; positions None when no pose faces the plane to the tool."""
+    tool_axis = placement.Rotation.multVec(Z)
+    if positions is not None and faces_tool(chain, positions, tool_axis):
+        return positions, reason
+    if len(chain) != 1:
+        return None, reason or "the rotaries' answer turns the plane away from the tool"
+    axis = chain[0]
+    here = (current or {}).get(axis.name, 0.0)
+    best = None
+    for angle in _single_axis_angles(axis, tool_axis):
+        candidate = {axis.name: round(angle, 9)}
+        if not axis.min_limit - 1e-9 <= angle <= axis.max_limit + 1e-9:
+            continue
+        if not faces_tool(chain, candidate, tool_axis):
+            continue
+        key = (round(abs(angle - here), 9), round(abs(angle), 9))
+        if best is None or key < best[0]:
+            best = (key, candidate)
+    if best is None:
+        return None, "%s cannot turn this plane to face the tool within its limits" % axis.name
+    return best[1], None
 
 
 def set_plane(ops, plane):
