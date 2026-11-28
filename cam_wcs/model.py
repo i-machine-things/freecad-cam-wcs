@@ -231,6 +231,8 @@ def post_frame(job, wcs, source, rotary, legacy=False):
     offset = rel.Base.Length
     if offset <= ORIGIN_TOLERANCE:
         inherited = None if _fixture(plane) else _fixture(wcs)
+        if legacy:
+            _legacy_fixture(job, label, plane or wcs, _fixture(plane) or inherited)
         return FreeCAD.Placement(), turn, inherited
 
     # its own origin: program zero under its own Fixture
@@ -261,6 +263,36 @@ def post_frame(job, wcs, source, rotary, legacy=False):
             % (label, plane.Label, where, plane.Label, fixture, plane.Label, _next_fixture(used))
         )
     return FreeCAD.Placement(), turn, None
+
+
+def _legacy_fixture(job, label, plane, word):
+    """A legacy post-processor runs the program under the job's own work offsets only, so a
+    Fixture the WCS (or the operation's plane) names must be the job's one work offset."""
+    if word is None:
+        return
+    fixtures = [f.upper() for f in job.Fixtures]
+    if fixtures != [word.upper()]:
+        raise Refusal(
+            "%s runs under %s, the Fixture of work plane %s, and a legacy post-processor can only "
+            "use the job's own work offsets (%s). Set the job's work coordinate system to %s alone "
+            "(Job editor, Output tab), or use a post-processor of the current kind."
+            % (label, word.upper(), plane.Label, ", ".join(fixtures) or "none", word.upper())
+        )
+
+
+def own_origin(job, wcs, source):
+    """(Fixture word, origin in the WCS, plane label) for an operation that posts from its
+    own plane's origin (a parallel plane away from the WCS origin, under its own Fixture);
+    None for any other."""
+    import Path.Base.Util as PathUtil
+
+    plane = PathUtil.workplaneObjectForOp(source)
+    if plane is None or plane == wcs or _fixture(plane) is None:
+        return None
+    rel = relative(wcs, getattr(source, "Placement", None) or FreeCAD.Placement())
+    if not is_parallel(rel) or rel.Base.Length <= ORIGIN_TOLERANCE:
+        return None
+    return _fixture(plane).upper(), rel.Base, plane.Label
 
 
 def _next_fixture(used):
@@ -579,7 +611,11 @@ def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
             if origin is not None:
                 offset.Base = frame.inverse().multVec(origin)
             if xdir is not None:
-                offset.Rotation = FreeCAD.Rotation(Z, _angle_in(frame, xdir))
+                try:
+                    offset.Rotation = FreeCAD.Rotation(Z, _angle_in(frame, xdir))
+                except Refusal:
+                    doc.removeObject(plane.Name)  # no half-made WCS left behind
+                    raise
             plane.AttachmentOffset = offset
             doc.recompute()
     set_wcs(job, plane)

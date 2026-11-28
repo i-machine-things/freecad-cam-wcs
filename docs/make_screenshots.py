@@ -146,19 +146,20 @@ def simulate(mw, job, direction, faster, index):
     if stage.value() == start:
         named("playButton").click()
     gl = widget("DlgCAMSimulator")
-    shots = []
+    paths = []
+
+    def grab():  # each frame straight to a file: a long run does not pile up in memory
+        path = os.path.join(FRAMES, "raw-%d-%04d.png" % (index, len(paths)))
+        gl.grab().toImage().save(path)
+        paths.append(path)
+
     for _ in range(3000):
-        shots.append(gl.grab().toImage())
+        grab()
         if stage.value() >= stage.maximum():
             break
         settle(2)
-    shots.append(gl.grab().toImage())
-    LOG.write("%s: %d frames, stage %d of %d\n" % (job.Label, len(shots), stage.value(), stage.maximum()))
-    paths = []
-    for i, image in enumerate(shots):
-        path = os.path.join(FRAMES, "raw-%d-%04d.png" % (index, i))
-        image.save(path)
-        paths.append(path)
+    grab()
+    LOG.write("%s: %d frames, stage %d of %d\n" % (job.Label, len(paths), stage.value(), stage.maximum()))
     FreeCADGui.Control.closeDialog()
     settle(10)
     import shiboken6

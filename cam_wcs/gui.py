@@ -363,8 +363,8 @@ def _play_in_wcs(m, sim, wcs):
     if len(groups) > 1:
         skipped = [op.Label for _, members in groups[1:] for op in members]
         FreeCAD.Console.PrintWarning(
-            "CAM WCS: the simulator cuts one way only, so it shows one index position at a time: "
-            "%s. Uncheck operations to see another; not shown: %s.\n"
+            "CAM WCS: the simulator cuts straight down only, so it shows one index position at a "
+            "time: %s. Uncheck operations to see another; not shown: %s.\n"
             % (", ".join(op.Label for op in ops), ", ".join(skipped))
         )
     to_frame = wcs.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), turn)).inverse()
