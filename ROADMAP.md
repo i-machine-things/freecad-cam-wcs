@@ -3,17 +3,18 @@
 What CAM WCS does today is in the [README](README.md). These are the next steps, most
 wanted first.
 
-## Assign toolpaths to planes, as in Mastercam
+## Done
 
-Every operation already has FreeCAD's own **Work Plane** field: it is the operation's tool
-plane. CAM WCS reads it, but it can only be set one operation at a time, in that
-operation's editor. In Mastercam you pick toolpaths in the Toolpaths Manager and change
-their planes together, and the manager shows each toolpath's WCS and tool plane beside it.
+- **Assign toolpaths to planes, as in Mastercam.** The Job editor's Workplan tab shows each
+  operation's plane, puts several operations on a plane at once, and makes index planes turned
+  about the WCS's X for a 4th axis.
 
-- Pick several operations (in the tree, or on the Job editor's Workplan tab) and set their
-  work plane in one step: the job's WCS, or any of its work planes.
-- Show each operation's work plane beside it on the Workplan tab, with the ones on the WCS
-  marked, so a job's setups can be read at a glance.
+## Simulate an indexed job in one run
+
+FreeCAD's CAM Simulator cuts one way only, so an indexed job is shown one index position at a
+time, each from the job's stock. Carry each position's result into the next (the In-process
+Stock add-on can compute it) and play them one after the other, the stock turning between
+them.
 
 ## Show the WCS on the part
 
@@ -28,6 +29,11 @@ vise's plane with no Fixture) is refused when it is posted. Report the same in C
 Sanity Check, and offer the next free Fixture where one is missing (Mastercam's automatic
 work offset numbering).
 
+## Planes from the tree
+
+Set the plane of operations selected in the model tree too, not only on the Workplan tab, and
+index planes about Y for a B axis.
+
 ## The older CAM Simulator
 
 FreeCAD's legacy simulator (CAM > Simulator, cutting in the document's 3D view) still cuts
@@ -38,4 +44,5 @@ a WCS as it sits on the machine there too, or say that it can't.
 
 FreeCAD's own CAM roadmap lists "Set Work Origin" and a "Multi-Setup Workflow" as missing.
 Once FreeCAD 26.3 is released, propose this to FreeCAD itself, where it would not need
-hooks into CAM's internals.
+hooks into CAM's internals. FreeCAD 26.3's solver for a single rotary axis accepts a half turn
+as the same position (see the README); that is worth a FreeCAD issue of its own.

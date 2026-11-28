@@ -20,6 +20,7 @@ import Path.Post.Processor as Processor  # noqa: E402
 from cam_wcs import hooks, model  # noqa: E402
 from common import (  # noqa: E402
     AT,
+    BAR_AT,
     BEVEL_LENGTH,
     BEVEL_X,
     NORMAL,
@@ -27,7 +28,9 @@ from common import (  # noqa: E402
     Sel,
     add_part,
     build_op2,
+    build_indexed,
     build_op3,
+    fourth_axis,
     edge_between,
     face_at,
     make_job,
@@ -51,22 +54,51 @@ def machine():
     return m
 
 
-def post(job, name="linuxcnc"):
+def post(job, name="linuxcnc", on=None):
+    """The job's G-code from FreeCAD's post name; on: the machine (a plain 3-axis one)."""
     p = Processor.PostProcessorFactory.get_post_processor(job, name)
-    if name == "linuxcnc":
+    if not name.endswith("_legacy"):
         p.reinitialize()
-        p._machine = machine()
+        p._machine = on or machine()
         return "\n".join(g for _, g in p.export2())
     return "\n".join(g for _, g in p.export())
+
+
+def indexed(gcode, labels):
+    """{op label: (A positions while it cuts, its cut points)}: the A word is modal."""
+    found, cur, a, op = {}, {}, 0.0, None
+    named = {label.lower(): label for label in labels}
+    for line in gcode.splitlines():
+        t = line.strip()
+        if t.startswith("(") and t[1:-1].lower() in named:
+            op = named[t[1:-1].lower()]
+            continue
+        words = t.split()
+        if not words or t.startswith("("):
+            continue
+        for w in words:
+            if w[0] == "A":
+                a = round(float(w[1:]), 3)
+            elif w[0] in "XYZ":
+                try:
+                    cur[w[0]] = float(w[1:])
+                except ValueError:
+                    pass
+        if op and words[0] in ("G1", "G2", "G3", "G81", "G82", "G83", "G73") and "Z" in cur:
+            angles, pts = found.setdefault(op, (set(), []))
+            angles.add(a)
+            pts.append((cur.get("X", 0.0), cur.get("Y", 0.0), cur["Z"]))
+    return found
 
 
 def cuts(gcode, labels):
     """{op label: [(x, y, z)]} of the feed moves and drill points under each op's comment."""
     points, cur, op = {}, {}, None
+    named = {label.lower(): label for label in labels}
     for line in gcode.splitlines():
         t = line.strip()
-        if t.startswith("(") and t[1:-1] in labels:
-            op = t[1:-1]
+        if t.startswith("(") and t[1:-1].lower() in named:
+            op = named[t[1:-1].lower()]
             continue
         words = t.split()
         if not words or t.startswith("("):
@@ -307,6 +339,98 @@ def main():
         near(b[:5], (middle - 4.5, middle + 4.5, 22.5, 57.5, -4.0)),
         str(b),
     )
+
+    # --- 3.5D: one job on a 4th axis, each toolpath on its own plane ---------------------------
+    from Machine.models.machine import RotationStrategy
+
+    job4, m4, wcs4, top4, front4, back4 = build_indexed(doc)
+    check(
+        "the Workplan names each operation's plane and its turn",
+        [model.plane_summary(job4, op) for op in (top4, front4, back4)]
+        == ["Indexed WCS (WCS)", "Indexed Front (X+90°)", "Indexed Back (X-90°)"],
+        str([model.plane_summary(job4, op) for op in (top4, front4, back4)]),
+    )
+    check("an index plane is made once", model.index_plane(job4, 450) == front4.Workplane)
+    labels4 = ["Top Pocket", "Front Pocket", "Back Drill"]
+    plain = post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM))
+    open(os.path.join(OUT, "indexed-haas.ngc"), "w").write(plain)
+    got = indexed(plain, labels4)
+    lines = [line.strip() for line in plain.splitlines()]
+    check("post-transform writes no dynamic work offset", "G254" not in lines and "G255" not in lines)
+    a_front, a_back = got["Front Pocket"][0], got["Back Drill"][0]
+    check("the top pocket is cut at A0", got["Top Pocket"][0] == {0.0}, str(got["Top Pocket"][0]))
+    check(
+        "the front and back are cut a quarter turn either way",
+        len(a_front) == 1 and len(a_back) == 1 and abs(abs(min(a_front)) - 90) < 1e-3 and min(a_front) == -min(a_back),
+        "front %s back %s" % (a_front, a_back),
+    )
+    b = bounds(got["Top Pocket"][1])
+    check("top pocket: X 12.5..37.5 Y -5.5..5.5 down to Z16", near(b[:5], (12.5, 37.5, -5.5, 5.5, 16.0)), str(b))
+    b = bounds(got["Front Pocket"][1])
+    check(
+        "front pocket, turned up: X 52.5..77.5 Y -5.5..5.5 down to Z16 from the axis",
+        near(b[:5], (52.5, 77.5, -5.5, 5.5, 16.0)),
+        str(b),
+    )
+    drilled = sorted({(round(x, 3), round(y, 3), round(z, 3)) for x, y, z in got["Back Drill"][1]})
+    check("back holes, turned up: X 95 and 105 on the axis, Z10", drilled == [(95.0, 0.0, 10.0), (105.0, 0.0, 10.0)], str(drilled))
+
+    dwo = post(job4, "haas", fourth_axis(RotationStrategy.DWO))
+    open(os.path.join(OUT, "indexed-haas-dwo.ngc"), "w").write(dwo)
+    stripped = [
+        line for line in dwo.splitlines()
+        if line.strip() not in ("G254", "G255") and "dynamic work offset" not in line
+    ]
+    check(
+        "it is FreeCAD's DWO output without G254/G255",
+        "G254" in dwo and stripped == plain.splitlines(),
+        "%d vs %d lines" % (len(stripped), len(plain.splitlines())),
+    )
+    fanuc = post(job4, "fanuc", fourth_axis(RotationStrategy.POST_TRANSFORM))
+    open(os.path.join(OUT, "indexed-fanuc.ngc"), "w").write(fanuc)
+    got_f = indexed(fanuc, labels4)
+    check(
+        "the Fanuc post cuts the same",
+        all(
+            near(bounds(got_f[k][1]), bounds(got[k][1])) and got_f[k][0] == got[k][0]
+            for k in labels4
+            if k in got_f
+        )
+        and set(got_f) == set(labels4),
+    )
+
+    wcs4.Fixture = "G55"
+    under = [line.strip() for line in post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM)).splitlines()]
+    first = [line.lower() for line in under].index("(top pocket)")
+    check(
+        "every index position runs under the WCS's work offset",
+        "G55" in under[:first] and "G54" not in under[first:],
+        str([line for line in under if line.startswith("G5")]),
+    )
+    wcs4.Fixture = ""
+
+    model.set_wcs(job4, None)
+    doc.recompute()
+    message = None
+    try:
+        post(job4, "haas", fourth_axis(RotationStrategy.POST_TRANSFORM))
+    except Exception as e:
+        message = str(e)
+    check("without a WCS, FreeCAD's own refusal stands", "post-transform" in (message or ""), (message or "posted")[:120])
+    model.set_wcs(job4, wcs4)
+    doc.recompute()
+    check("with the WCS back, the top pocket follows it again", top4.Workplane == wcs4)
+
+    wcs4.AttachmentOffset = Placement(Vector(5, 0, 0), Rotation())
+    doc.recompute()
+    check(
+        "an index plane follows the WCS",
+        (front4.Workplane.Placement.Base - wcs4.Placement.Base).Length < 1e-6
+        and (wcs4.Placement.Base - (BAR_AT + Vector(5, 0, 0))).Length < 1e-6,
+        str(front4.Workplane.Placement),
+    )
+    wcs4.AttachmentOffset = Placement()
+    doc.recompute()
 
     # --- saved and opened again --------------------------------------------------------------
     path = os.path.join(OUT, "cam_wcs_test.FCStd")

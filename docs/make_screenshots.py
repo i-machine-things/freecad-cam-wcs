@@ -212,7 +212,7 @@ def gif_frames(segments):
 
 def main():
     from cam_wcs import model
-    from common import add_part, build_op1, build_op2, build_op3
+    from common import add_part, build_indexed, build_op1, build_op2, build_op3
 
     view_prefs = FreeCAD.ParamGet("User parameter:BaseApp/Preferences/View")
     view_prefs.SetBool("UseNavigationAnimations", False)
@@ -233,6 +233,7 @@ def main():
     jobs = {"Op1": op1, "Op2": op2, "Op3": op3}
     chain_stock(doc, op1, op2)
     chain_stock(doc, op2, op3)
+    indexed = build_indexed(doc)[0]
     settle(20)
 
     # 1. the WCS row in Op2's Job editor
@@ -247,6 +248,24 @@ def main():
                 tabs.setCurrentIndex(i)
     settle(10)
     save(panel._camWcsRow.group.grab(), "wcs-row.png")
+    panel.reject()
+    settle(20)
+
+    # 1b. the indexed job's Workplan: each toolpath's plane
+    FreeCADGui.ActiveDocument.setEdit(indexed)
+    settle(30)
+    panel = indexed.ViewObject.Proxy.taskPanel
+    for tabs in panel.form.findChildren(QtGui.QTabWidget) + (
+        [panel.form] if isinstance(panel.form, QtGui.QTabWidget) else []
+    ):
+        for i in range(tabs.count()):
+            if tabs.widget(i).objectName() == "tabWorkplan":
+                tabs.setCurrentIndex(i)
+    planes = panel._camWcsPlanes
+    planes.tree.topLevelItem(1).setSelected(True)
+    planes.combo.setCurrentIndex(planes.combo.findText("Indexed Front"))
+    settle(10)
+    save(panel.form.grab(), "workplan.png")
     panel.reject()
     settle(20)
 

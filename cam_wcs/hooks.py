@@ -192,6 +192,8 @@ POST_NEEDS = {
         "_expand_workplane_frames",
         "_plane_fixture_of",
         "_rotation_strategy",
+        "_check_rotation_strategy",
+        "_pose_change_postables",
         "_rotaries_move_between_operations",
         "_solve_pose",
         "_operations_to_post",
@@ -219,13 +221,29 @@ def _post(m):
     def refused(job, source, refusal):
         return CAMValueError(str(refusal), job=job, operation=source)
 
+    def indexing(processor):
+        """Post-transform for a job with a WCS: the 4th axis of a control without dynamic work
+        offsets, its rotary axis through the WCS origin (program zero on the axis). The post
+        commands the rotary and rotates the path about the WCS origin: exactly what FreeCAD's
+        DWO path writes, without the control's dynamic offset (Haas's G254). So for this
+        export the processor reads DWO, accepts it, and writes the base post's pose change."""
+        from Machine.models.machine import RotationStrategy
+
+        base = PostProcessor.__dict__["_pose_change_postables"]
+        processor._rotation_strategy = lambda: RotationStrategy.DWO
+        processor._check_rotation_strategy = lambda strategy, item: None
+        processor._pose_change_postables = base.__get__(processor, type(processor))
+
     def expand(original):
         def _expand_workplane_frames(self, postables):
             job = getattr(self, "_job", None)
             wcs = model.wcs_of(job)
             if wcs is None:
                 return original(self, postables)
-            rotary = self._rotation_strategy() is not None
+            strategy = self._rotation_strategy()
+            rotary = strategy is not None
+            if strategy is not None and strategy.value == "post_transform":
+                indexing(self)
             framed = []
             try:
                 for _, items in postables:
@@ -249,6 +267,8 @@ def _post(m):
             finally:
                 for item, source in framed:
                     item.source = source
+                for name in ("_rotation_strategy", "_check_rotation_strategy", "_pose_change_postables"):
+                    self.__dict__.pop(name, None)  # back to the class's own, after indexing
             for item, _ in framed:
                 item.data["placed"] = True  # a legacy-style getPathWithPlacement() adds nothing
             return result
@@ -299,6 +319,17 @@ def _post(m):
 
         return _rotaries_move_between_operations
 
+    def solve_pose(original):
+        def _solve_pose(self, placement, chain, current=None):
+            positions, reason = original(self, placement, chain, current)
+            if model.wcs_of(getattr(self, "_job", None)) is None:
+                return positions, reason
+            if not model.is_parallel(placement):
+                positions, reason = model.checked_pose(chain, placement, positions, reason, current)
+            return positions, reason
+
+        return _solve_pose
+
     def legacy_refuse(original):
         def _refuse_tilted_operations(self):
             job = getattr(self, "_job", None)
@@ -341,6 +372,7 @@ def _post(m):
     replaced(PostProcessor, "_expand_workplane_frames", expand)
     replaced(PostProcessor, "_plane_fixture_of", plane_fixture)
     replaced(PostProcessor, "_rotaries_move_between_operations", rotaries_move)
+    replaced(PostProcessor, "_solve_pose", solve_pose)
     replaced(WrapperPost, "_refuse_tilted_operations", legacy_refuse)
     replaced(WrapperPost, "_place_operations", legacy_place)
 

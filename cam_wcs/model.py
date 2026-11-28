@@ -212,7 +212,8 @@ def post_frame(job, wcs, source, rotary, legacy=False):
 
     if not is_parallel(rel):
         if rotary and not legacy:
-            return rel, None, None
+            # indexed: the rotaries turn the part about the WCS origin, under the WCS's offset
+            return rel, None, None if _fixture(plane) else _fixture(wcs)
         if plane is None:
             raise Refusal(
                 "%s has no work plane, so it is in the document's XY, which is tilted to %s's "
@@ -274,6 +275,151 @@ def moved(shape, placement):
     copy = shape.copy()
     copy.transformShape(placement.toMatrix(), False, False)
     return copy
+
+
+# --- tool planes: index planes, and several operations at once ------------------------------
+
+X = FreeCAD.Vector(1, 0, 0)
+NAMED_TURNS = {90.0: "Front", 180.0: "Bottom", -90.0: "Back"}  # about the WCS's X, as in Mastercam
+
+
+def _turn(degrees):
+    """degrees brought into (-180, 180]."""
+    turn = math.fmod(float(degrees), 360.0)
+    if turn <= -180.0:
+        turn += 360.0
+    elif turn > 180.0:
+        turn -= 360.0
+    return 0.0 if abs(turn) < 1e-9 else turn
+
+
+def turn_label(degrees):
+    turn = _turn(degrees)
+    return NAMED_TURNS.get(turn) or "X%+g°" % turn
+
+
+def index_plane(job, degrees):
+    """job's work plane turned degrees about its WCS's X axis (for a 4th axis along X), with
+    the WCS origin, which is on the rotary axis. It is attached to the WCS, so it follows
+    it. The WCS itself for 0; an existing plane with that turn is reused."""
+    import Path.Main.Workplane as PathWorkplane
+
+    wcs = wcs_of(job)
+    if wcs is None:
+        raise Refusal("Set %s's WCS first: index planes turn about its X axis." % job.Label)
+    turn = _turn(degrees)
+    if turn == 0.0:
+        return wcs
+    wanted = FreeCAD.Rotation(X, turn)
+    for plane in workplanes_of(job):
+        rel = relative(wcs, plane.Placement)
+        if rel.Base.Length <= ORIGIN_TOLERANCE and rel.Rotation.isSame(wanted, 1e-9):
+            return plane
+    offset = FreeCAD.Placement(FreeCAD.Vector(), wanted)
+    plane = PathWorkplane.createWorkplane(
+        job,
+        label=_unique_label(job.Document, "%s %s" % (job.Label, turn_label(turn))),
+        placement=wcs.Placement.multiply(offset),
+    )
+    plane.AttachmentSupport = [(wcs, "")]
+    plane.MapMode = "ObjectXY"
+    plane.AttachmentOffset = offset
+    job.Document.recompute()
+    return plane
+
+
+def faces_tool(chain, positions, tool_axis):
+    """Whether the rotaries at positions turn tool_axis (a plane's +Z, in the WCS) to the
+    tool: the table's turn of it lands where the head points the tool, +Z without a head."""
+    from Machine.models.machine import AxisRole
+    from Path.Base.Generator import rotation
+
+    table = [a for a in chain if a.role == AxisRole.TABLE_ROTARY]
+    head = [a for a in chain if a.role != AxisRole.TABLE_ROTARY]
+    achieved = rotation.compute_rotation_matrix(head, positions).multVec(Z) if head else Z
+    target = rotation.compute_rotation_matrix(table, positions).multVec(tool_axis) if table else tool_axis
+    return (achieved - target).Length < 1e-6
+
+
+def _single_axis_angles(axis, tool_axis):
+    """Angles that may turn tool_axis to the tool about one rotary axis: the signed angle
+    between them about the axis, either sign (the check decides), a turn either way."""
+    from Machine.models.machine import AxisRole
+
+    a = FreeCAD.Vector(axis.rotation_vector).normalize()
+    u, v = (tool_axis, Z) if axis.role == AxisRole.TABLE_ROTARY else (Z, tool_axis)
+    u = u - a * a.dot(u)
+    v = v - a * a.dot(v)
+    if u.Length < 1e-9 or v.Length < 1e-9:
+        return []
+    base = math.degrees(math.atan2(a.dot(u.cross(v)), u.dot(v)))
+    return [sign * base + 360.0 * k for sign in (1, -1) for k in (-2, -1, 0, 1, 2)]
+
+
+def checked_pose(chain, placement, positions, reason, current=None):
+    """FreeCAD 26.3's solver for a single rotary axis takes a half turn for the same position,
+    which turns the plane away from the tool: the cut would come from inside the table. So
+    every pose is checked, and for one axis the angle that does face the tool is worked out,
+    within the axis's limits, nearest where it is. Returns (positions, reason), as the
+    post's _solve_pose does; positions None when no pose faces the plane to the tool."""
+    tool_axis = placement.Rotation.multVec(Z)
+    if positions is not None and faces_tool(chain, positions, tool_axis):
+        return positions, reason
+    if len(chain) != 1:
+        return None, reason or "the rotaries' answer turns the plane away from the tool"
+    axis = chain[0]
+    here = (current or {}).get(axis.name, 0.0)
+    best = None
+    for angle in _single_axis_angles(axis, tool_axis):
+        candidate = {axis.name: round(angle, 9)}
+        if not axis.min_limit - 1e-9 <= angle <= axis.max_limit + 1e-9:
+            continue
+        if not faces_tool(chain, candidate, tool_axis):
+            continue
+        key = (round(abs(angle - here), 9), round(abs(angle), 9))
+        if best is None or key < best[0]:
+            best = (key, candidate)
+    if best is None:
+        return None, "%s cannot turn this plane to face the tool within its limits" % axis.name
+    return best[1], None
+
+
+def set_plane(ops, plane):
+    """Put several operations on one work plane (dressups: their base operations), as
+    Mastercam changes the tool plane of the toolpaths picked together. Returns the
+    operations changed; the caller recomputes."""
+    import Path.Base.Util as PathUtil
+
+    changed = []
+    for item in ops:
+        op = PathUtil.baseOp(item)
+        if hasattr(op, "Workplane") and op.Workplane != plane and op not in changed:
+            op.Workplane = plane
+            changed.append(op)
+    return changed
+
+
+def plane_summary(job, op):
+    """op's work plane as the Job editor's Workplan lists it: its label, and how it lies to
+    the job's WCS: the WCS itself, parallel to it, or turned (about X: an index position)."""
+    import Path.Base.Util as PathUtil
+
+    plane = PathUtil.workplaneObjectForOp(op)
+    wcs = wcs_of(job)
+    if plane is None:
+        return "None" if wcs is None else "None (document XY)"
+    if wcs is None:
+        return plane.Label
+    if plane == wcs:
+        return "%s (WCS)" % plane.Label
+    rel = relative(wcs, plane.Placement)
+    if is_parallel(rel):
+        return "%s (parallel)" % plane.Label
+    axis, angle = rel.Rotation.Axis, math.degrees(rel.Rotation.Angle)
+    if axis.isEqual(X, 1e-6) or axis.isEqual(-X, 1e-6):
+        return "%s (%s)" % (plane.Label, "X%+g°" % _turn(angle if axis.x > 0 else -angle))
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, rel.Rotation.multVec(Z).dot(Z)))))
+    return "%s (tilted %g°)" % (plane.Label, round(tilt, 3))
 
 
 # --- making a WCS from the selection -------------------------------------------------------

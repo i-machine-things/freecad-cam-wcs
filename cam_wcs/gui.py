@@ -95,6 +95,7 @@ class JobEditorRow:
         from PySide import QtGui
 
         self.job = panel.obj
+        self.panel = panel
         form = panel.form
         anchor = form.modelAlignGroup
         layout = anchor.parentWidget().layout()
@@ -159,6 +160,7 @@ class JobEditorRow:
         except model.Refusal as e:
             self.status.setText(str(e))
             self.fill()
+        self.refresh_workplan()
 
     def make(self):
         try:
@@ -171,7 +173,123 @@ class JobEditorRow:
             return
         self.fill()
         self.status.setText(describe(self.job))
+        self.refresh_workplan()
         FreeCADGui.Selection.clearSelection()
+
+    def refresh_workplan(self):
+        planes = getattr(self.panel, "_camWcsPlanes", None)
+        if planes is not None:
+            planes.fill()
+            planes.fill_column()
+
+
+class WorkplanPlanes:
+    """On the Job editor's Workplan tab: a Plane column, and a row that puts the selected
+    operations on a plane (Mastercam's change of tool plane for several toolpaths) or makes
+    an index plane, turned about the WCS's X for a 4th axis along X."""
+
+    def __init__(self, panel):
+        from PySide import QtGui
+
+        self.panel = panel
+        self.job = panel.obj
+        self.tree = panel.form.operationsList
+        self.column = self.tree.columnCount()
+        self.tree.setColumnCount(self.column + 1)
+        self.tree.headerItem().setText(self.column, "Plane")
+        self.tree.header().moveSection(self.column, 2)  # shown next to the operation's name
+        self.tree.setSelectionMode(QtGui.QAbstractItemView.ExtendedSelection)
+
+        self.row = QtGui.QWidget()
+        self.row.setObjectName("camWcsPlanes")
+        grid = QtGui.QGridLayout(self.row)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.combo = QtGui.QComboBox()
+        self.combo.setObjectName("camWcsPlaneFor")
+        self.apply = QtGui.QPushButton("Set for Selected")
+        self.apply.setObjectName("camWcsSetPlane")
+        self.apply.setToolTip("Put the operations selected above on this plane.")
+        self.angle = QtGui.QDoubleSpinBox()
+        self.angle.setObjectName("camWcsTurn")
+        self.angle.setRange(-360.0, 360.0)
+        self.angle.setDecimals(3)
+        self.angle.setSuffix("°")
+        self.angle.setValue(90.0)
+        self.add = QtGui.QPushButton("Add Index Plane")
+        self.add.setObjectName("camWcsAddPlane")
+        self.add.setToolTip(
+            "A plane turned this far about the WCS's X axis, with the WCS origin: an index\n"
+            "position of a 4th axis along X. On a machine without dynamic work offsets\n"
+            "(rotation strategy Post transform) the WCS origin must be on the rotary axis."
+        )
+        self.status = QtGui.QLabel()
+        self.status.setObjectName("camWcsPlaneStatus")
+        self.status.setWordWrap(True)
+        grid.addWidget(QtGui.QLabel("Plane"), 0, 0)
+        grid.addWidget(self.combo, 0, 1)
+        grid.addWidget(self.apply, 0, 2)
+        grid.addWidget(QtGui.QLabel("Turned about the WCS's X"), 1, 0)
+        grid.addWidget(self.angle, 1, 1)
+        grid.addWidget(self.add, 1, 2)
+        grid.addWidget(self.status, 2, 0, 1, 3)
+        grid.setColumnStretch(1, 1)
+        panel.form.tabWorkplan.layout().addWidget(self.row)
+
+        self.fill()
+        self.fill_column()
+        self.apply.clicked.connect(self.set_selected)
+        self.add.clicked.connect(self.add_index_plane)
+        panel._camWcsPlanes = self
+
+    def fill(self, select=None):
+        wcs = model.wcs_of(self.job)
+        current = select.Name if select is not None else self.combo.currentData()
+        self.combo.clear()
+        for plane in model.workplanes_of(self.job):
+            label = "%s (WCS)" % plane.Label if plane == wcs else plane.Label
+            self.combo.addItem(label, plane.Name)
+        index = self.combo.findData(current) if current else -1
+        if index < 0 and wcs is not None:
+            index = self.combo.findData(wcs.Name)
+        self.combo.setCurrentIndex(max(index, 0))
+
+    def fill_column(self):
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            op = item.data(self.panel.DataObject, 0)
+            if op is not None:
+                item.setText(self.column, model.plane_summary(self.job, op))
+        self.tree.resizeColumnToContents(self.column)
+        self.tree.blockSignals(False)
+
+    def set_selected(self):
+        ops = [item.data(self.panel.DataObject, 0) for item in self.tree.selectedItems()]
+        name = self.combo.currentData()
+        plane = self.job.Document.getObject(name) if name else None
+        if not ops or plane is None:
+            self.status.setText("Select operations in the list, and a plane.")
+            return
+        changed = model.set_plane(ops, plane)
+        self.job.Document.recompute()
+        self.fill_column()
+        self.status.setText(
+            "%d operation%s put on %s." % (len(changed), "" if len(changed) == 1 else "s", plane.Label)
+        )
+
+    def add_index_plane(self):
+        try:
+            before = set(p.Name for p in model.workplanes_of(self.job))
+            plane = model.index_plane(self.job, self.angle.value())
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            return
+        self.fill(select=plane)
+        row = getattr(self.panel, "_camWcsRow", None)
+        if row is not None:
+            row.fill()
+        made = plane.Name not in before
+        self.status.setText("%s %s." % (plane.Label, "made" if made else "is already there"))
 
 
 @hooks.hook("Path.Main.Gui.Job")
@@ -179,14 +297,25 @@ def _job_editor(m):
     def setup(original):
         def setupUi(self, activate):
             original(self, activate)
-            try:
-                JobEditorRow(self)
-            except Exception as e:
-                FreeCAD.Console.PrintError("CAM WCS: no WCS row in the Job editor: %s\n" % e)
+            for add in (JobEditorRow, WorkplanPlanes):
+                try:
+                    add(self)
+                except Exception as e:
+                    FreeCAD.Console.PrintError("CAM WCS: no %s in the Job editor: %s\n" % (add.__name__, e))
 
         return setupUi
 
+    def fields(original):
+        def setFields(self):
+            original(self)
+            planes = getattr(self, "_camWcsPlanes", None)
+            if planes is not None:
+                planes.fill_column()  # the list was rebuilt
+
+        return setFields
+
     hooks.replaced(m.TaskPanel, "setupUi", setup)
+    hooks.replaced(m.TaskPanel, "setFields", fields)
 
 
 # --- the CAM Simulator ---------------------------------------------------------------------
@@ -206,22 +335,49 @@ def _simulator(m):
     hooks.replaced(m.CAMSimulation, "SimPlay", play)
 
 
+def poses(wcs, ops):
+    """ops grouped by the way the machine holds the part for them, in order: [(turn, [op])].
+    turn is the rotation of their plane from the WCS: none for the WCS and planes parallel
+    to it, an index position otherwise."""
+    groups = []
+    for op in ops:
+        rel = model.relative(wcs, op.Placement)
+        turn = FreeCAD.Rotation() if model.is_parallel(rel) else rel.Rotation
+        for rotation, members in groups:
+            if rotation.isSame(turn, 1e-9):
+                members.append(op)
+                break
+        else:
+            groups.append((turn, [op]))
+    return groups
+
+
 def _play_in_wcs(m, sim, wcs):
-    """FreeCAD's SimPlay with the stock, the model and every path expressed in the WCS. The
-    simulator cuts along its own Z only, and in this job the machine's Z is the WCS's: so the
-    simulator shows the part as it sits on the machine. The document's model does not move."""
-    to_wcs = wcs.Placement.inverse()
-    sim.SetupSimulation()
+    """FreeCAD's SimPlay with the stock, the model and every path expressed in the frame the
+    machine holds the part in: the WCS, or for an indexed job the WCS turned to one index
+    position. The simulator cuts along its own Z only, so it shows the part as it sits on the
+    machine, one index position at a time; the document's model does not move."""
+    sim.SetupSimulation()  # the operations checked in the panel: sim.activeOps
+    groups = poses(wcs, sim.activeOps)
+    turn, ops = groups[0] if groups else (FreeCAD.Rotation(), [])
+    if len(groups) > 1:
+        skipped = [op.Label for _, members in groups[1:] for op in members]
+        FreeCAD.Console.PrintWarning(
+            "CAM WCS: the simulator cuts one way only, so it shows one index position at a time: "
+            "%s. Uncheck operations to see another; not shown: %s.\n"
+            % (", ".join(op.Label for op in ops), ", ".join(skipped))
+        )
+    to_frame = wcs.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), turn)).inverse()
     sim.millSim.ResetSimulation(FreeCADGui.getDocument(sim.job.Document))
-    for op in sim.activeOps:
+    for op in ops:
         controller = m.PathDressup.toolController(op)
         tool = controller.Tool
         profile = sim.GetToolProfile(tool, 0.5)
         sim.millSim.AddTool(profile, controller.ToolNumber, tool.Diameter, 1)
-        rel = to_wcs.multiply(op.Placement)
+        rel = to_frame.multiply(op.Placement)
         path = op.Path if rel.isIdentity(1e-9) else m.PathUtil.applyPlacementToPath(rel, op.Path)
         for cmd in m.PostUtils.cannedCycleTerminator(path).Commands:
             sim.millSim.AddCommand(cmd)
-    sim.millSim.BeginSimulation(model.moved(sim.stock, to_wcs), sim.quality)
+    sim.millSim.BeginSimulation(model.moved(sim.stock, to_frame), sim.quality)
     if sim.baseShape is not None:
-        sim.millSim.SetBaseShape(model.moved(sim.baseShape, to_wcs), 1)
+        sim.millSim.SetBaseShape(model.moved(sim.baseShape, to_frame), 1)

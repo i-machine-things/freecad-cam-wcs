@@ -5,7 +5,8 @@ Mastercam-style work coordinate systems for the FreeCAD 26.3 CAM workbench.
 Make one of a job's work planes its **WCS** (work coordinate system). Program zero goes to the
 WCS origin and the machine's Z to the WCS's +Z, while the part stays exactly where it is in your
 document. Op1 from the top, Op2 from the bottom and Op3 at an odd angle become three jobs on
-one model that never moves, each posted as plain 3-axis code from its own zero.
+one model that never moves, each posted as plain 3-axis code from its own zero. On a 4th axis,
+one job can machine several faces, each toolpath on its own plane.
 
 ![The CAM Simulator cutting Op1 from the top, Op2 from the bottom and Op3 on a 32 degree bevel, the part never moving](docs/images/simulator.gif)
 
@@ -53,6 +54,48 @@ The CAM Simulator shows a job with a WCS as it sits on the machine. Its Top, Fro
 views are relative to the WCS, so Top looks down on the face being cut. Mastercam's graphics
 views work the same way. The GIF above keeps the camera on the part instead, to show that the
 part never moves.
+
+## Toolpaths on their own planes, and 4th-axis indexing (3.5D)
+
+As in Mastercam, each toolpath can be on its own plane. The Job editor's **Workplan** tab shows
+every operation's plane, and puts several operations on a plane at once: select them in the
+list, pick the plane and click **Set for Selected**.
+
+![The Workplan tab with the Plane column](docs/images/workplan.png)
+
+For a 4th axis along X, **Add Index Plane** makes a plane turned about the WCS's X axis by the
+angle you give: 90 makes *Front* (facing the operator), -90 *Back*, 180 *Bottom*, anything else
+*X+30°* and so on. An index plane keeps the WCS origin and follows the WCS if you move it. One
+job then machines several faces of the part, and the post turns the A axis between them:
+
+```
+G53 G0 Z0
+G0 A-90.000
+(FRONT POCKET)
+G0 Z26.000
+G0 X57.500 Y0.000
+G0 Z24.000
+G1 X57.500 Y0.000 Z16.000
+```
+
+Set the machine up in FreeCAD 26.3's **Machine Editor**:
+
+- A rotary axis **A** turning about X (1, 0, 0) as part of the table, with its travel limits.
+- The **Rotation strategy** your control supports:
+  - **Post transform**, for a control without dynamic work offsets. CAM WCS writes the A move,
+    then coordinates turned about the WCS origin, so put the WCS origin on the rotary axis (the
+    usual place for 4th-axis work). FreeCAD 26.3 on its own refuses this strategy.
+  - **DWO**, if the control has dynamic work offsets (Haas G254, Fanuc G54.2).
+  - **TWP**, for a tilted work plane command (Fanuc G68.2, Haas G268).
+- A **Pre-rotary move** that clears the tool before the table turns. FreeCAD's Haas post
+  writes `G53 G0 Z0`.
+
+CAM WCS checks every index position: the plane must face the tool. With a single rotary axis,
+FreeCAD 26.3's own solver can pick a half turn the wrong way, which would cut from inside the
+table. In a job with a WCS, CAM WCS puts the right angle in its place, or refuses to post.
+
+The CAM Simulator cuts one way only, so it shows an indexed job one index position at a time.
+Uncheck operations in its list to choose which. The Report view names the ones left out.
 
 ## Limits
 

@@ -192,6 +192,85 @@ def main():
     FreeCADGui.Control.closeDialog()
     settle(10)
 
+    # 3.5D: the Workplan's plane column and row, and the simulator one index position at a time
+    from common import build_indexed
+
+    job4, _, wcs4, top4, front4, back4 = build_indexed(doc)
+    FreeCADGui.ActiveDocument.setEdit(job4)
+    settle(30)
+    panel = job4.ViewObject.Proxy.taskPanel
+    planes = getattr(panel, "_camWcsPlanes", None)
+    check("the Workplan has the Plane column and row", planes is not None)
+    for tabs in panel.form.findChildren(QtGui.QTabWidget) + (
+        [panel.form] if isinstance(panel.form, QtGui.QTabWidget) else []
+    ):
+        for i in range(tabs.count()):
+            if tabs.widget(i).objectName() == "tabWorkplan":
+                tabs.setCurrentIndex(i)
+    settle(10)
+    tree = planes.tree
+    column = [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
+    check(
+        "it lists each operation's plane",
+        column == ["Indexed WCS (WCS)", "Indexed Front (X+90°)", "Indexed Back (X-90°)"],
+        str(column),
+    )
+    shot(panel.form, "workplan.png")
+    back_plane = back4.Workplane
+    tree.clearSelection()
+    tree.topLevelItem(0).setSelected(True)
+    tree.topLevelItem(1).setSelected(True)
+    planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
+    planes.apply.click()
+    settle(20)
+    column = [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
+    check(
+        "Set for Selected puts the two selected on that plane",
+        top4.Workplane == back_plane and front4.Workplane == back_plane and column[0] == column[2],
+        planes.status.text(),
+    )
+    planes.angle.setValue(45)
+    planes.add.click()
+    settle(20)
+    check("Add Index Plane makes one turned 45 degrees", planes.combo.currentText() == "Indexed X+45°", planes.status.text())
+    panel.reject()
+    settle(20)
+    check(
+        "Cancel puts it all back",
+        top4.Workplane == wcs4 and front4.Workplane.Label == "Indexed Front" and not doc.getObjectsByLabel("Indexed X+45°"),
+    )
+
+    frames = []
+
+    def frame_of(shape, placement):
+        frames.append(FreeCAD.Placement(placement))
+        return original(shape, placement)
+
+    model.moved = frame_of
+    FreeCADGui.runCommand("CAM_SimulatorGL")
+    settle(20)
+    jobs = mw.findChild(QtGui.QComboBox, "comboJobs")
+    jobs.setCurrentIndex(jobs.findText("Indexed"))
+    settle(10)
+    listed = mw.findChild(QtGui.QListWidget, "listOperations")
+    for i in range(listed.count()):
+        item = listed.item(i)
+        item.setCheckState(QtCore.Qt.Checked if item.text() == "Front Pocket" else QtCore.Qt.Unchecked)
+    settle(5)
+    mw.findChild(QtGui.QToolButton, "toolButtonPlay").click()
+    for _ in range(20):
+        settle(4)
+    model.moved = original
+    turned = wcs4.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), 90)))
+    check(
+        "the simulator cuts the front pocket with the front turned up",
+        bool(frames) and frames[0].isSame(turned.inverse(), 1e-6),
+        str(frames[:1]),
+    )
+    shot(mw, "simulator-indexed.png")
+    FreeCADGui.Control.closeDialog()
+    settle(10)
+
 
 timer = QtCore.QTimer()
 timer.timeout.connect(watchdog)
