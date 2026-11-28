@@ -114,6 +114,66 @@ table, so CAM WCS puts the right angle in its place, or refuses to post.
 The CAM Simulator cuts straight down only, so it shows an indexed job one index position at a
 time. Uncheck operations in its list to choose which. The Report view names the ones left out.
 
+## Multi-axis workflow, step by step
+
+From the machine definition to the setup sheet at the machine, for a part machined on several
+faces. The examples are for a B axis; for an A axis read X for Y.
+
+1. **Define the machine, once.** In the Job editor's **Output** tab, **New Machine** opens
+   FreeCAD 26.3's Machine Editor; machines already made are listed for editing in the CAM
+   preferences. Give it:
+   - a rotary axis **B**, turning about Y (0, 1, 0), as part of the table, with its travel
+     limits;
+   - a **Rotation strategy**: **None** when each work offset holds the rotary's position (the
+     program writes `G0 G55 B0`), **DWO** when the post is to program the angle and the control
+     applies its center of rotation;
+   - a **Pre-rotary move** that clears the tool before the table turns (`G53 G0 Z0`, or
+     `G28 G91 Z0` and `G90`);
+   - its post-processor (Fanuc, Haas, ...).
+2. **One job per clamping.** The faces the rotary reaches in one clamping are one job. A
+   refixture (the part flipped, or set in an angle fixture) is a new job on the same model:
+   the part never moves. For the new job's stock, make an In-process Stock of the job before
+   and pick it in **Setup > Stock > Use existing solid**. In the **Output** tab, pick the
+   machine and the job's work offset (**Work Coordinate Systems**, G54).
+3. **Set the WCS: the home position, B0, on the job's work offset.** In **Setup > Layout >
+   Work Coordinate System**, select a face of the part (and a vertex for the origin, an edge for
+   X, if you like) and click **New from Selection**, or pick a plane on the **Workplan** tab and
+   click **Make WCS**. Its origin is G54's zero, its +Z the spindle at B0.
+4. **Make a plane for each face.** On the **Workplan** tab, set **Index plane** to the angle
+   and **about Y (B)**, and click **Add Index Plane**: a plane such as *Job Right (Y+90°, G55)*,
+   on the next free work offset, which follows the WCS. A plane made on a face with CAM's own
+   **Work Plane** button works too; give it a **Work offset**. Then move each plane's origin to
+   that face's zero: in the tree, under the job's **Workplanes**, double-click the plane to open
+   FreeCAD's attachment editor and change its offset. The plane's +Z must point out of the
+   face, toward the tool.
+5. **Add the operations.** Make them as usual; a new one starts on the plane of the one before
+   it, or on the WCS. On the **Workplan** tab, select operations, pick a plane and click **Set
+   for Selected**; the Plane column shows each one's plane, turn and work offset. Depths and
+   heights are measured along the plane's Z from its origin: a Final Depth of -4 is 4 below
+   that face's zero.
+6. **Check.** The CAM Simulator shows one index position at a time, the tool from above:
+   uncheck operations in its list to choose which. Posting stops with a message naming the
+   plane for a turned plane without a work offset of its own, a face the rotary cannot turn
+   up, the WCS's work offset on another plane, and one work offset with two zeros.
+7. **Post.** With the rotation strategy None, every index is one line after the Pre-rotary
+   move, before the first operation and wherever the work offset changes:
+
+   ```
+   G53 G0 Z0
+   G0 G54 B0.000
+   (the top's operations, from G54's zero)
+   G53 G0 Z0
+   G0 G55 B0.000
+   (the right face's, from G55's zero)
+   ```
+
+   With DWO the line carries the angle instead (`G0 G55 B-90.000`).
+8. **Set up the machine.** G54 is B0 with the top's zero. For every other work offset, index
+   B until that face is up, probe the face's zero, and store X, Y, Z and B in that offset; the
+   Plane column's turn (*Y+90°*) tells which face, and the sign of B is the machine's. Running
+   the program, `G0 G55 B0` indexes to G55's B and cuts from its zero. With DWO, set every work
+   offset with the rotary at 0 instead, and have the control's center of rotation measured.
+
 ## Limits
 
 - Needs FreeCAD 26.3. CAM WCS hooks into the CAM workbench's post-processor, simulator and Job
