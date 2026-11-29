@@ -295,6 +295,8 @@ def _tidy(path):
 ARCS = ("G2", "G3", "G02", "G03")
 # On an index's postable: its commands are written on one line where the post writes G-code
 INDEX_KEY = "cam_wcs_index"
+# On a plane's fixture selection whose index follows it
+INDEX_FIXTURE_KEY = "cam_wcs_index_fixture"
 _FIXTURE_LINE = re.compile(r"G\d+(?:\.\d+)?(?:\s*P\d+)?")  # G55, G54.1 P3, Haas's G154 P3
 _RAPID_LINE = re.compile(r"(G0+)(?![\d.])\s*(.*)")
 
@@ -503,32 +505,42 @@ def _post(m):
         program never positions the rotary. The line comes before the first operation of a
         section and wherever the work offset changes, between the machine's Pre-Rotary Move,
         which clears the tool before the table turns, and its Post-Rotary Move, as FreeCAD
-        wraps a rotary move; a plane's own Fixture line goes."""
+        wraps a rotary move. A plane's own Fixture selection moves to the index, the machine's
+        fixture blocks with it, and goes onto the line."""
         import Path
 
         setup = {m.Constants.DATA_OPERATION_SETUP: True}
         for _, items in sections:
-            current = indexed = None
+            current = indexed = held = None
             out = []
             for item in items:
                 if item.item_type == "fixture" and item.path is not None and item.path.Commands:
                     current = item.path.Commands[0]  # G55, or G54.1 with its P number
                     if item.data.get("work_plane_fixture"):
-                        continue  # its word goes onto the index line
+                        held = item  # it goes with the index
+                        continue
                     # the job's own Fixture line is kept, and changes the work offset: ordered by
                     # operation, G54 comes again before each one, so the next index is written
                     indexed = None
                 if item.item_type == "operation" and current is not None and _word(current) != indexed:
                     out.extend(processor._operation_setup(processor._rotary_block_postables("PRE_ROTARY_MOVE")))
-                    out.extend(index_postables(processor, "Index", current, [Path.Command("G0", {letter: 0.0})], setup))
+                    if held is not None:
+                        out.append(_with_index(held))
+                    move = [Path.Command("G0", {letter: 0.0})]
+                    out.extend(index_postables(processor, "Index", None if held else current, move, setup))
                     out.extend(processor._operation_setup(processor._rotary_block_postables("POST_ROTARY_MOVE")))
-                    indexed = _word(current)
+                    indexed, held = _word(current), None
+                elif item.item_type == "operation" and held is not None:
+                    out.append(held)  # no index after all: the selection where FreeCAD put it
+                    held = None
                 out.append(item)
             items[:] = out
 
     def index_lines(processor, sections):
         """Each index move on one line, with the work offset it cuts under: G0 G55 B90.000.
-        A plane's own Fixture, selected just before the move, goes onto that line."""
+        A plane's own Fixture, selected for the move, moves to just before it (after Haas's
+        G255, say) and goes onto its line; it stays FreeCAD's fixture selection, so the
+        machine's fixture blocks still wrap it."""
         for _, items in sections:
             current = None
             out = []
@@ -536,15 +548,17 @@ def _post(m):
                 if item.item_type == "fixture" and item.path is not None and item.path.Commands:
                     current = item.path.Commands[0]  # G55, or G54.1 with its P number
                 if item.item_type == "rotation" and item.data.get("pose_change") and item.path is not None:
-                    # a plane's own Fixture, selected for this move (before Haas's G255, say),
-                    # goes onto the index line instead of a line of its own
+                    plane = None  # a plane's own Fixture, selected for this move
                     for back in range(len(out) - 1, -1, -1):
                         if out[back].item_type in ("operation", "tool_controller"):
                             break
                         if out[back].item_type == "fixture" and out[back].data.get("work_plane_fixture"):
-                            del out[back]
+                            plane = _with_index(out.pop(back))
                             break
-                    out.extend(index_postables(processor, "Rotary positioning", current, item.path.Commands, item.data))
+                    if plane is not None:
+                        out.append(plane)
+                    fixture = None if plane is not None else current  # else the line restates it
+                    out.extend(index_postables(processor, "Rotary positioning", fixture, item.path.Commands, item.data))
                     continue
                 out.append(item)
             items[:] = out
@@ -562,11 +576,22 @@ def _post(m):
         data = dict(data, **{INDEX_KEY: True, "pose_change": True})  # wrapped here, not again
         return [processor._make_postable(label, ""), processor._make_postable(label, commands, data)]
 
+    def _with_index(fixture_item):
+        """A plane's fixture selection whose index follows it: the two go on one line, if the
+        post writes nothing between them (no Post-Fixture block)."""
+        fixture_item.data[INDEX_FIXTURE_KEY] = True
+        return fixture_item
+
     def convert_item(original):
         def _convert_item_commands(self, item, gcode_lines):
             start = len(gcode_lines)
             original(self, item, gcode_lines)
-            if item.data.get(INDEX_KEY):
+            if item.data.get(INDEX_FIXTURE_KEY):
+                self.__dict__[INDEX_FIXTURE_KEY] = (id(gcode_lines), start, len(gcode_lines))
+            elif item.data.get(INDEX_KEY):
+                fixture = self.__dict__.pop(INDEX_FIXTURE_KEY, None)
+                if fixture is not None and fixture[0] == id(gcode_lines) and fixture[2] == start:
+                    start = fixture[1]  # the plane's selection, just written: the same line
                 gcode_lines[start:] = one_line(gcode_lines[start:], self.values.get("COMMAND_SPACE", " "))
 
         return _convert_item_commands

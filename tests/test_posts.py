@@ -373,6 +373,21 @@ def main():
                 got,
             )
 
+    # the machine's Pre- and Post-Fixture blocks wrap a plane's own Fixture selection, as
+    # FreeCAD writes them for any fixture; the index move follows on a line of its own
+    for strategy, name in ((RotationStrategy.NONE, "linuxcnc"), (RotationStrategy.DWO, "haas")):
+        machine = fourth_axis(strategy)
+        machine.postprocessor_properties.update(pre_fixture_change="M0", post_fixture_change="M1")
+        kind, text = run(jobs["indexed"][0], name, "export2", machine)
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        at = next((i for i, line in enumerate(lines) if re.search(r"\bG55\b", line)), None)
+        check(
+            "%s, rotation strategy %s, fixture blocks M0 and M1: they wrap the G55 selection, "
+            "then the index move" % (name, strategy.name),
+            kind == "ok" and at and lines[at - 1 : at + 2] == ["M0", "G55", "M1"] and re.match(r"G0 A-?\d", lines[at + 2]),
+            lines[at - 2 : at + 4] if kind == "ok" and at else text[:200],
+        )
+
     broken = {}  # (post, flow): how FreeCAD's own post fails here, without a WCS
     noted = []
     for name in POSTS:
