@@ -240,12 +240,47 @@ POST_NEEDS = {
         "_operation_setup",
         "_make_postable",
         "_format_angle",
+        "_buildPostList",
     ),
     "WrapperPost": ("_place_operations", "_refuse_tilted_operations"),
 }
+# Set on a post-processor while its export2() runs, which frames the WCS in
+# _expand_workplane_frames; any other export of a job with a WCS is framed as it builds its
+# post list.
+IN_EXPORT2 = "_cam_wcs_in_export2"
 # Until every post hook is in place, a job with a WCS is refused rather than posted from the
 # document's origin.
 POST_STATE = {"ready": False, "why": "its hooks into the post-processor were not applied"}
+
+
+def _tidy(path):
+    """path as a post can take it in the WCS's frame: its coordinates to the nanometre, without
+    the float noise of a turned plane's frame (some posts compare them exactly: FreeCAD's DXF
+    export takes a vertical move off by 1e-15 for an edge of no length), and its arcs without
+    the zero K words such a frame leaves on them (a missing K is zero; OpenSBP refuses any K
+    on an arc in the XY plane). A command keeps its annotations."""
+    import Path
+
+    commands, changed = [], False
+    for c in path.Commands:
+        params = c.Parameters
+        tidy = {}
+        for k, v in params.items():
+            if k in "XYZIJK":
+                v2 = round(v, 9) + 0.0
+                if k == "K" and c.Name in ARCS and v2 == 0.0:
+                    continue
+                tidy[k] = v2
+            else:
+                tidy[k] = v
+        if tidy != params:
+            c.Parameters = tidy
+            changed = True
+        commands.append(c)
+    return Path.Path(commands) if changed else path
+
+
+ARCS = ("G2", "G3", "G02", "G03")
 
 
 def _own(postables):
@@ -406,6 +441,7 @@ def _post(m):
                 ):
                     if turn is not None:
                         item.path = PathUtil.applyPlacementToPath(turn, item.path)
+                    item.path = _tidy(item.path)
                     item.data[FIXTURE_KEY] = fixture
                     framed.append((item, item.source))
                     item.source = _Framed(item.source, shown)
@@ -577,10 +613,30 @@ def _post(m):
             for item, _, turn, _ in list(frame_all(job, wcs, postables, legacy=True)):
                 if turn is not None:
                     item.path = PathUtil.applyPlacementToPath(turn, item.path)
+                item.path = _tidy(item.path)
                 item.data["placed"] = True
             return None
 
         return _place_operations
+
+    def plain_build(original):
+        def _buildPostList(self):
+            postables = original(self)
+            job = getattr(self, "_job", None)
+            wcs = model.wcs_of(job)
+            if wcs is None or isinstance(self, WrapperPost) or self.__dict__.get(IN_EXPORT2):
+                return postables  # export2 frames it in _expand_workplane_frames
+            # FreeCAD's posting of a job without a machine (the post-processor's export(), or a
+            # post's own): it writes each operation's path as stored, in its plane's frame, and
+            # selects no plane's work offset, as a legacy post-processor does
+            for item, _, turn, _ in list(frame_all(job, wcs, postables, legacy=model.NO_MACHINE)):
+                if turn is not None:
+                    item.path = PathUtil.applyPlacementToPath(turn, item.path)
+                item.path = _tidy(item.path)
+                item.data["placed"] = True
+            return postables
+
+        return _buildPostList
 
     replaced(PostProcessor, "_expand_workplane_frames", expand)
     replaced(PostProcessor, "_plane_fixture_of", plane_fixture)
@@ -588,6 +644,7 @@ def _post(m):
     replaced(PostProcessor, "_solve_pose", solve_pose)
     replaced(WrapperPost, "_refuse_tilted_operations", legacy_refuse)
     replaced(WrapperPost, "_place_operations", legacy_place)
+    replaced(PostProcessor, "_buildPostList", plain_build)
     POST_STATE["ready"] = True
 
 
@@ -597,7 +654,7 @@ def _guard_exports(m):
     without a WCS post as ever."""
     error = getattr(m, "CAMValueError", None)
 
-    def guard(original):
+    def guard(original, name):
         def export(self, *args, **kwargs):
             job = getattr(self, "_job", None)
             if not POST_STATE["ready"] and model.wcs_of(job) is not None:
@@ -608,7 +665,13 @@ def _guard_exports(m):
                 if error is not None:
                     raise error(message, job=job)
                 raise RuntimeError(message)
-            return original(self, *args, **kwargs)
+            if name != "export2":
+                return original(self, *args, **kwargs)
+            self.__dict__[IN_EXPORT2] = True
+            try:
+                return original(self, *args, **kwargs)
+            finally:
+                self.__dict__.pop(IN_EXPORT2, None)
 
         return export
 
@@ -616,4 +679,4 @@ def _guard_exports(m):
         cls = getattr(m, cls_name, None)
         for name in ("export", "export2"):
             if cls is not None and name in cls.__dict__:
-                replaced(cls, name, guard)
+                replaced(cls, name, lambda original, name=name: guard(original, name))

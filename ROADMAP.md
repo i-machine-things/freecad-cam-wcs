@@ -5,7 +5,7 @@ wanted first.
 
 ## Done
 
-- **Assign toolpaths to planes, as in Mastercam.** The Job editor's Workplan tab shows each
+- **Assign toolpaths to planes.** The Job editor's Workplan tab shows each
   operation's plane and work offset, puts several operations on a plane at once, sets a
   plane's work offset, makes a plane the WCS (B0, on the job's G54), and makes index planes
   turned about the WCS's X (A axis) or Y (B axis), each on a work offset of its own. The
@@ -21,16 +21,15 @@ them.
 
 ## Show the WCS on the part
 
-Mastercam draws the WCS gnomon where program zero is. FreeCAD's Job draws its origin axes
-at the document's origin, which in a job with a WCS is not program zero. Draw the WCS's
-axes on the part instead, while the job is shown or edited.
+FreeCAD's Job draws its origin axes at the document's origin, which in a job with a WCS is
+not program zero. Draw the WCS's axes on the part instead, where program zero is, while the
+job is shown or edited.
 
 ## Catch set-up problems before posting
 
 Today a job set up wrong (an operation tilted to the WCS on a 3-axis machine, a second
 vise's plane with no Fixture) is refused when it is posted. Report the same in CAM's
-Sanity Check, and offer the next free Fixture where one is missing (Mastercam's automatic
-work offset numbering).
+Sanity Check, and offer the next free Fixture where one is missing.
 
 ## Planes from the tree
 

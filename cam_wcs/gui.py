@@ -185,9 +185,8 @@ class JobEditorRow:
 
 class WorkplanPlanes:
     """On the Job editor's Workplan tab: a Plane column, and rows that put the selected
-    operations on a plane (Mastercam's change of tool plane for several toolpaths), give a
-    plane its work offset or make it the WCS, and make index planes turned about the WCS's
-    X or Y for a 4th axis."""
+    operations on a plane all at once, give a plane its work offset or make it the WCS, and
+    make index planes turned about the WCS's X or Y for a 4th axis."""
 
     def __init__(self, panel):
         from PySide import QtGui

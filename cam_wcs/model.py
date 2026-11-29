@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """The WCS of a CAM Job, and how the Job's operations are posted from it.
 
-Mastercam's rule, in FreeCAD's terms:
+The rules, in FreeCAD's terms:
 
 - A Job's WCS is one of its work planes. Its origin and axes are where the part sits on the
   machine; the part itself never moves.
@@ -93,7 +93,7 @@ def ensure_properties(job):
             "App::PropertyLink",
             PROPERTY,
             "WCS",
-            "The work plane this job is set up on (Mastercam's WCS): its origin is program "
+            "The work plane this job is set up on, its WCS: its origin is program "
             "zero and its +Z the machine's Z, and the part does not move. Operations on it, or "
             "on work planes parallel to it, post as 3-axis code from their own plane's origin; "
             "planes tilted to it need rotary axes. Empty: the document's origin and axes.",
@@ -255,6 +255,20 @@ def home_offsets(job, wcs):
     return words + [normal_word(f) for f in job.Fixtures if normal_word(f) not in words]
 
 
+# Two ways of posting that select no plane's own work offset and position no rotary, and write
+# each operation's path as they get it: (who, what to do instead)
+LEGACY = ("a legacy post-processor", "Use a post-processor of the current kind")
+NO_MACHINE = (
+    "FreeCAD's posting of a job without a machine",
+    "Pick a machine for the job on the Job editor's Output tab",
+)
+
+
+def _poster(legacy):
+    """(who, what to do instead) for legacy: True for LEGACY, or LEGACY or NO_MACHINE."""
+    return LEGACY if legacy is True else legacy
+
+
 def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None, index=None):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
@@ -308,10 +322,10 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None, ind
                 "WCS %s. Set its Work Plane to %s." % (label, job.Label, wcs.Label, wcs.Label)
             )
         if legacy:
+            who, instead = _poster(legacy)
             raise Refusal(
-                "%s is on work plane %s, turned from %s's WCS %s, and a legacy post-processor "
-                "cannot index to it. Use a post-processor of the current kind."
-                % (label, plane.Label, job.Label, wcs.Label)
+                "%s is on work plane %s, turned from %s's WCS %s, and %s cannot index to it. %s."
+                % (label, plane.Label, job.Label, wcs.Label, who, instead)
             )
         if _fixture(plane) is None:
             raise Refusal(
@@ -341,7 +355,7 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None, ind
     if offset <= ORIGIN_TOLERANCE:
         inherited = None if _fixture(plane) else _fixture(wcs)
         if legacy:
-            _legacy_fixture(job, label, plane or wcs, _fixture(plane) or inherited)
+            _legacy_fixture(job, label, plane or wcs, _fixture(plane) or inherited, legacy)
         return FreeCAD.Placement(), turn, inherited
 
     # its own origin: program zero under its own Fixture
@@ -352,10 +366,11 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None, ind
             "Plane to %s, or to a plane with a Fixture of its own." % (label, where, wcs.Label)
         )
     if legacy:
+        who, instead = _poster(legacy)
         raise Refusal(
-            "%s posts from the origin of work plane %s, %s, under that plane's Fixture, and a "
-            "legacy post-processor cannot select a plane's Fixture. Use a post-processor of the "
-            "current kind, or put the operation on %s." % (label, plane.Label, where, wcs.Label)
+            "%s posts from the origin of work plane %s, %s, under that plane's Fixture, and %s "
+            "cannot select a plane's Fixture. %s, or put the operation on %s."
+            % (label, plane.Label, where, who, instead, wcs.Label)
         )
     fixture = _fixture(plane)
     used = home_offsets(job, wcs)
@@ -443,18 +458,21 @@ def index_turn(rel, axis):
     return None if turn.isIdentity(1e-9) else turn
 
 
-def _legacy_fixture(job, label, plane, word):
-    """A legacy post-processor runs the program under the job's own work offsets only, so a
-    Fixture the WCS (or the operation's plane) names must be the job's one work offset."""
+def _legacy_fixture(job, label, plane, word, legacy=True):
+    """A legacy post-processor, or FreeCAD's posting of a job without a machine, runs the
+    program under the job's own work offsets only, so a Fixture the WCS (or the operation's
+    plane) names must be the job's one work offset."""
     if word is None:
         return
+    who, instead = _poster(legacy)
     fixtures = [normal_word(f) for f in job.Fixtures]
     if fixtures != [normal_word(word)]:
         raise Refusal(
-            "%s runs under %s, the Fixture of work plane %s, and a legacy post-processor can only "
-            "use the job's own work offsets (%s). Set the job's work coordinate system to %s alone "
-            "(Job editor, Output tab), or use a post-processor of the current kind."
-            % (label, normal_word(word), plane.Label, ", ".join(fixtures) or "none", normal_word(word))
+            "%s runs under %s, the Fixture of work plane %s, and %s can only use the job's own "
+            "work offsets (%s). Set the job's work coordinate system to %s alone (Job editor, "
+            "Output tab), or %s."
+            % (label, normal_word(word), plane.Label, who, ", ".join(fixtures) or "none",
+               normal_word(word), instead[0].lower() + instead[1:])
         )
 
 
@@ -490,7 +508,7 @@ def moved(shape, placement):
 
 X = FreeCAD.Vector(1, 0, 0)
 AXES = {"X": X, "Y": FreeCAD.Vector(0, 1, 0)}  # an A axis turns about X, a B axis about Y
-NAMED_TURNS = {  # turns about the WCS's axes, named as in Mastercam
+NAMED_TURNS = {  # turns about the WCS's axes, named for the face they bring up
     "X": {90.0: "Front", 180.0: "Bottom", -90.0: "Back"},
     "Y": {90.0: "Right", 180.0: "Bottom", -90.0: "Left"},
 }
@@ -528,9 +546,9 @@ def index_axis(job):
 
 
 def next_fixture(job):
-    """The work offset after the highest one job uses (its own, and its work planes'), as
-    Mastercam numbers a new plane's: each plane of a job on a work offset of its own. After
-    the last one, the first one free; None when every one is in use."""
+    """The work offset after the highest one job uses (its own, and its work planes'), for
+    a new plane: each plane of a job on a work offset of its own. After the last one, the
+    first one free; None when every one is in use."""
     used = set(home_offsets(job, wcs_of(job))) | {wcs_offset(job)}
     used |= {normal_word(_fixture(p)) for p in workplanes_of(job) if _fixture(p)}
     known = [FIXTURES.index(w) for w in used if w in FIXTURES]
@@ -567,10 +585,10 @@ def _zero(job, plane):
 
 
 def set_offset(job, plane, word):
-    """Put plane on work offset word, as Mastercam's Planes Manager does. The WCS is the
-    home position (B0) on its own work offset (the job's G54 unless it names another); no
-    other plane may use that one, and two planes share a work offset only if they share
-    its zero. Empty: the plane takes the WCS's. Returns the word set."""
+    """Put plane on work offset word. The WCS is the home position (B0) on its own work
+    offset (the job's G54 unless it names another); no other plane may use that one, and two
+    planes share a work offset only if they share its zero. Empty: the plane takes the WCS's.
+    Returns the word set."""
     word = normal_word(word)
     if word and not FIXTURE_WORD.match(word):
         raise Refusal("%s is not a work offset (G54 to G59.9, or G54.1 Pn)." % word)
@@ -621,8 +639,8 @@ def make_wcs(job, plane):
 
 def index_plane(job, degrees, axis="X"):
     """job's work plane turned degrees about its WCS's X (an A axis) or Y (a B axis), with
-    the WCS origin and a work offset of its own, the next the job does not use (Mastercam's
-    numbering). It is attached to the WCS, so it follows it. The WCS itself for 0; an
+    the WCS origin and a work offset of its own, the next the job does not use (next_fixture).
+    It is attached to the WCS, so it follows it. The WCS itself for 0; an
     existing plane with that turn is reused."""
     import Path.Main.Workplane as PathWorkplane
 
@@ -714,9 +732,8 @@ def checked_pose(chain, placement, positions, reason, current=None):
 
 
 def set_plane(ops, plane):
-    """Put several operations on one work plane (dressups: their base operations), as
-    Mastercam changes the tool plane of the toolpaths picked together. Returns the
-    operations changed; the caller recomputes."""
+    """Put several operations on one work plane (dressups: their base operations), all
+    at once. Returns the operations changed; the caller recomputes."""
     import Path.Base.Util as PathUtil
 
     changed = []

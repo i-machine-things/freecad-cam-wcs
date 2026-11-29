@@ -1,6 +1,6 @@
 # CAM WCS
 
-Mastercam-style work coordinate systems for the FreeCAD 26.3 CAM workbench.
+Work coordinate systems for the FreeCAD 26.3 CAM workbench.
 
 Make one of a job's work planes its **WCS** (work coordinate system). Program zero goes to the
 WCS origin and the machine's Z to the WCS's +Z, while the part stays exactly where it is in your
@@ -34,8 +34,6 @@ one job can machine several faces, each toolpath on its own plane.
 
 ## The rules
 
-They follow Mastercam's.
-
 - A job's WCS is one of its own work planes, made with FreeCAD's **Work Plane** feature (here
   or with CAM > Work Plane). Its origin is program zero, its +Z the machine's Z and its X the
   machine's X.
@@ -60,15 +58,14 @@ They follow Mastercam's.
 ## The simulator
 
 The CAM Simulator shows a job with a WCS as it sits on the machine. Its Top, Front and Iso
-views are relative to the WCS, so Top looks down on the face being cut. Mastercam's graphics
-views work the same way. The GIF above keeps the camera on the part instead, to show that the
-part never moves.
+views are relative to the WCS, so Top looks down on the face being cut, as on the machine. The
+GIF above keeps the camera on the part instead, to show that the part never moves.
 
 ## Toolpaths on their own planes, and 4th-axis indexing (3+1)
 
-As in Mastercam, each toolpath can be on its own plane, and each plane on its own work offset.
-The Job editor's **Workplan** tab shows every operation's plane, how it lies to the WCS and its
-work offset, and works like a small Planes Manager:
+Each toolpath can be on its own plane, and each plane on its own work offset. The Job
+editor's **Workplan** tab shows every operation's plane, how it lies to the WCS and its work
+offset, and manages the planes:
 
 - **Plane** and **Set for Selected**: select operations in the list, pick a plane and put them
   all on it at once. Selecting an operation puts its plane in the box, with its work offset.
@@ -204,6 +201,10 @@ faces. The examples are for a B axis; for an A axis read X for Y.
   Share such documents with the add-on.
 - Legacy post-processors (the `_legacy` ones) can't select a plane's own Fixture, so they
   refuse operations on parallel planes with their own origin.
+- A job without a machine (Job editor, Output tab) is posted the older way in FreeCAD 26.3,
+  which selects no plane's own Fixture and positions no rotary either. Such a job posts its
+  operations on the WCS, and on planes that share its origin; for a plane with an origin of
+  its own, or one tilted to the WCS, pick a machine for the job.
 - The older CAM Simulator, which cuts in the 3D view, doesn't know about the WCS.
 
 What's next is in the [roadmap](ROADMAP.md).
@@ -212,10 +213,16 @@ What's next is in the [roadmap](ROADMAP.md).
 
 - `tests/run_tests.sh [FreeCADCmd]` runs the headless tests. They check the G-code FreeCAD's own
   posts write.
+- `tests/run_post_tests.sh [FreeCADCmd]` runs every post-processor FreeCAD 26.3 ships, on jobs
+  with and without a WCS, posted for a machine and without one.
 - `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor row and the simulator.
 - `[SHOW=1] docs/make_screenshots.sh [FreeCAD]` remakes the pictures. It needs ffmpeg and a
   checkout of the In-process Stock add-on, next to this one (`../freecad-inprocess-stock`) or
   wherever `INPROCESS_STOCK` points.
+
+## Credits
+
+The workflow is inspired by Mastercam's work coordinate systems.
 
 ## License
 
