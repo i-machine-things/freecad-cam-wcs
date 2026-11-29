@@ -39,6 +39,8 @@ NOT_GCODE = {
     "dxf", "heidenhain", "heidenhain_legacy", "nccad_legacy", "opensbp", "opensbp_legacy",
     "philips_legacy", "rml_legacy", "snapmaker_legacy", "svg",
 }  # fmt: skip
+# posts that write no Z (plasma, wire EDM): their cuts are compared in X and Y
+XY_ONLY = {"fangling_legacy", "wedm_legacy"}
 # what a job needs that some posts, or some ways of posting, cannot write
 NEEDS = {
     "op2_vise": "a plane's own work offset",
@@ -151,8 +153,9 @@ class unhooked:
 FEEDS = {1, 2, 3, 73, 81, 82, 83, 85, 86, 89}
 
 
-def cuts_by_offset(text):
-    """{work offset: [feed move end points]} of G-code text in mm, or None if it is not G-code."""
+def cuts_by_offset(text, xy=False):
+    """{work offset: [feed move end points]} of G-code text in mm, or None if it is not G-code.
+    xy: for a post that writes no Z, the end points at Z 0."""
     found, cur, motion, scale, offset, seen = {}, {}, None, 1.0, "G54", False
     for raw in text.splitlines():
         line = re.sub(r"\(.*?\)", "", raw).split(";")[0].strip()
@@ -186,8 +189,8 @@ def cuts_by_offset(text):
             if k.upper() in "XYZ":
                 cur[k.upper()] = float(v) * scale
                 moved = True
-        if moved and motion in FEEDS and "Z" in cur:
-            found.setdefault(offset, []).append((cur.get("X", 0.0), cur.get("Y", 0.0), cur["Z"]))
+        if moved and motion in FEEDS and ("Z" in cur or xy):
+            found.setdefault(offset, []).append((cur.get("X", 0.0), cur.get("Y", 0.0), cur.get("Z", 0.0)))
     return found if seen else None
 
 
@@ -217,8 +220,9 @@ def summary(found):
     return {k: bounds(v) for k, v in sorted(found.items())} if found else found
 
 
-def same(a, b, tol=0.02):
-    return a.keys() == b.keys() and all(all(abs(x - y) <= tol for x, y in zip(a[k], b[k])) for k in a)
+def same(a, b, tol=0.02, n=6):
+    """Two summaries alike: the same work offsets, and the first n of their bounds."""
+    return a.keys() == b.keys() and all(all(abs(x - y) <= tol for x, y in zip(a[k][:n], b[k][:n])) for k in a)
 
 
 def steady(text):
@@ -356,13 +360,11 @@ def main():
                 if name in NOT_GCODE:
                     noted.append("%s: posted, %d characters, not G-code: not compared" % (what, len(text)))
                     continue
-                found = cuts_by_offset(text)
-                if found is None or not found:
-                    noted.append("%s: posted, no X/Y/Z cuts to compare (%d characters)" % (what, len(text)))
-                    continue
+                xy = name in XY_ONLY
+                found = cuts_by_offset(text, xy)
                 check(
-                    "%s: the cuts and work offsets of the reference" % what,
-                    ref[key] is not None and same(summary(found), summary(ref[key])),
+                    "%s: the cuts%s and work offsets of the reference" % (what, " (X, Y)" if xy else ""),
+                    found and ref[key] is not None and same(summary(found), summary(ref[key]), n=4 if xy else 6),
                     "%s vs %s" % (summary(found), summary(ref[key])),
                 )
     for line in noted:

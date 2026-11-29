@@ -58,8 +58,13 @@ one job can machine several faces, each toolpath on its own plane.
 ## The simulator
 
 The CAM Simulator shows a job with a WCS as it sits on the machine. Its Top, Front and Iso
-views are relative to the WCS, so Top looks down on the face being cut, as on the machine. The
-GIF above keeps the camera on the part instead, to show that the part never moves.
+views are relative to the WCS, so Top looks down on the face being cut, as on the machine; for
+operations on a plane tilted to the WCS, relative to the WCS turned to that index position.
+The GIF above keeps the camera on the part instead, to show that the part never moves.
+
+The simulator cuts straight down only, so it plays one index position at a time: the first
+one among the operations checked in its list. The Report view names the operations left out;
+uncheck operations to play another position.
 
 ## Toolpaths on their own planes, and 4th-axis indexing (3+1)
 
@@ -125,9 +130,6 @@ first turned plane, so a plane turned about the other one is refused. With a pro
 rotary, CAM WCS checks every index position the same way: FreeCAD 26.3's own solver for a
 single rotary axis can pick a half turn the wrong way, which would cut from inside the table,
 so CAM WCS puts the right angle in its place, or refuses to post.
-
-The CAM Simulator cuts straight down only, so it shows an indexed job one index position at a
-time. Uncheck operations in its list to choose which. The Report view names the ones left out.
 
 ## Multi-axis workflow, step by step
 
@@ -203,8 +205,10 @@ faces. The examples are for a B axis; for an A axis read X for Y.
   refuse operations on parallel planes with their own origin.
 - A job without a machine (Job editor, Output tab) is posted the older way in FreeCAD 26.3,
   which selects no plane's own Fixture and positions no rotary either. Such a job posts its
-  operations on the WCS, and on planes that share its origin; for a plane with an origin of
-  its own, or one tilted to the WCS, pick a machine for the job.
+  operations on the WCS, and on planes that share its origin, under the job's own work
+  offset: a WCS with a Fixture of its own must name the job's one work offset (G55 on a job
+  set to G54 is refused; set the two alike). For a plane with an origin of its own, or one
+  tilted to the WCS, pick a machine for the job.
 - The older CAM Simulator, which cuts in the 3D view, doesn't know about the WCS.
 
 What's next is in the [roadmap](ROADMAP.md).
@@ -214,7 +218,8 @@ What's next is in the [roadmap](ROADMAP.md).
 - `tests/run_tests.sh [FreeCADCmd]` runs the headless tests. They check the G-code FreeCAD's own
   posts write.
 - `tests/run_post_tests.sh [FreeCADCmd]` runs every post-processor FreeCAD 26.3 ships, on jobs
-  with and without a WCS, posted for a machine and without one.
+  with and without a WCS: the current ones posted for a machine (`export2()`) and without one
+  (`export()`), the legacy ones the one way they post, `export()`.
 - `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor row and the simulator.
 - `[SHOW=1] docs/make_screenshots.sh [FreeCAD]` remakes the pictures. It needs ffmpeg and a
   checkout of the In-process Stock add-on, next to this one (`../freecad-inprocess-stock`) or
