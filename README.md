@@ -9,6 +9,21 @@ one model that never moves, each posted as plain 3-axis code from its own zero.
 
 ![The CAM Simulator cutting Op1 from the top, Op2 from the bottom and Op3 on a 32 degree bevel, the part never moving](docs/images/simulator.gif)
 
+## What it adds to FreeCAD
+
+CAM WCS builds on FreeCAD 26.3's own work planes (CAM > Work Plane), operations, machine
+definitions and post-processors. This is what changes:
+
+| | FreeCAD 26.3 on its own | With CAM WCS |
+|---|---|---|
+| Program zero | The document's origin and axes. To cut a part from the bottom, or clamped at an angle, you move and turn the job's model until that face is on top, at the origin (the model's placement, or Setup > Layout > Origin & Alignment). | One of the job's work planes, its WCS. The part never moves, and each job has its own. |
+| An operation on a flipped or tilted work plane, on a 3-axis machine | Refused. | Posted as plain 3-axis code from the WCS. |
+| An operation on a plane parallel to the table, with an origin of its own (a second vise) | Posted in the document's coordinates, under the plane's Fixture. | Posted from the plane's own origin, under its Fixture. |
+| The CAM Simulator | Cuts down the document's Z. | Shows each job as it sits on the machine. |
+| Posting a job without a machine | Writes each operation in its own plane's frame, without the plane's Fixture. | Posts from the WCS, or refuses what that posting cannot write. |
+
+A job without a WCS is posted exactly as FreeCAD posts it.
+
 ## Using it
 
 1. Create the job as usual. In the Job editor, go to **Setup > Layout > Work Coordinate
@@ -79,15 +94,28 @@ What's next is in the [roadmap](ROADMAP.md).
 
 ## Development
 
+Each script runs the add-on from this checkout in a throwaway FreeCAD profile, so your own
+settings and add-ons are left alone. Their arguments:
+
+- `FreeCADCmd`: the FreeCAD 26.3 console program to test with, for example
+  `~/freecad/bin/FreeCADCmd`. Without it, `freecad-cmd` on your PATH.
+- `FreeCAD`: the FreeCAD 26.3 program itself. Without it, `freecad` on your PATH.
+
+The scripts:
+
 - `tests/run_tests.sh [FreeCADCmd]` runs the headless tests. They check the G-code FreeCAD's own
   posts write.
 - `tests/run_post_tests.sh [FreeCADCmd]` runs every post-processor FreeCAD 26.3 ships, on jobs
   with and without a WCS: the current ones posted for a machine (`export2()`) and without one
   (`export()`), the legacy ones the one way they post, `export()`.
 - `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor row and the simulator.
-- `[SHOW=1] docs/make_screenshots.sh [FreeCAD]` remakes the pictures. It needs ffmpeg and a
-  checkout of the In-process Stock add-on, next to this one (`../freecad-inprocess-stock`) or
-  wherever `INPROCESS_STOCK` points.
+  FreeCAD's window opens on your screen; the test answers its own dialogs.
+- `[SHOW=1] [INPROCESS_STOCK=dir] docs/make_screenshots.sh [FreeCAD]` remakes the pictures in
+  `docs/images`. It needs ffmpeg, and the In-process Stock add-on, which carries each job's
+  stock into the next:
+  - `SHOW=1` runs FreeCAD on your screen; without it, on a hidden screen (Xvfb).
+  - `INPROCESS_STOCK=dir` is a checkout of In-process Stock. Without it, the one next to this
+    checkout, `../freecad-inprocess-stock`.
 
 ## Credits
 
