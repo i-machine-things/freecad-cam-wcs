@@ -852,15 +852,23 @@ def main():
     wb = PathWorkplane.createWorkplane(sw, label="Swap B", placement=wa.Placement)
     on_b = pocket(sw, msw, "Swap Pocket", face_at(msw, AT.z + 20, small=2500), ("5mm_Endmill", 1))
     on_b.Workplane = wb
+    unplaced = pocket(sw, msw, "Unplaced Pocket", face_at(msw, AT.z + 20, small=2500), on_b.ToolController)
+    unplaced.Workplane = None
     doc.recompute()
     model.make_wcs(sw, wb)
     kept = on_b.Workplane == wb
+    took = unplaced.Workplane == wb
     model.make_wcs(sw, wa)
     check(
         "a WCS with no operation of its own: picking a plane in use, then the WCS again, keeps "
         "the operation on its plane",
         kept and model.wcs_of(sw) == wa and on_b.Workplane == wb,
         "after the pick %s, after picking back %s" % (kept, on_b.Workplane.Label),
+    )
+    check(
+        "an operation with no plane goes to the picked WCS, and back to no plane when the pick is undone",
+        took and unplaced.Workplane is None,
+        "took %s, after picking back %s" % (took, unplaced.Workplane),
     )
     check(
         "the planes read as before",

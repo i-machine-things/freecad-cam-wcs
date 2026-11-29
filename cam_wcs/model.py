@@ -25,6 +25,7 @@ PREVIOUS = "WorkCoordinateSystemPrevious"
 # plane again undoes the change (follows)
 LAST_FROM = "WorkCoordinateSystemLastFrom"
 LAST_MOVED = "WorkCoordinateSystemLastMoved"
+LAST_ADOPTED = "WorkCoordinateSystemLastAdopted"  # operations it gave a plane they lacked
 Z = FreeCAD.Vector(0, 0, 1)
 TILT_TOLERANCE = 1e-6  # as FreeCAD's own test for a tilted work plane
 ORIGIN_TOLERANCE = 1e-4  # mm: plane origins closer than this are one origin
@@ -122,6 +123,16 @@ def ensure_properties(job):
             False,
             True,
         )
+    if not hasattr(job, LAST_ADOPTED):
+        job.addProperty(
+            "App::PropertyStringList",
+            LAST_ADOPTED,
+            "WCS",
+            "The operations the last change of the WCS put on it because they had no work plane",
+            0,
+            False,
+            True,
+        )
     if not hasattr(job, LAST_MOVED):
         job.addProperty(
             "App::PropertyBool",
@@ -185,7 +196,8 @@ def on_wcs_changed(job):
     follows(): to a plane not in use they do, the setup moving to that face; to a plane in
     use every operation keeps its plane; and making the previous plane the WCS again undoes
     the change either way, so a wrong pick is put right by picking the right one. Operations
-    with no work plane go to the new WCS; to none, the previous WCS keeps its work offset."""
+    with no work plane go to the new WCS, and back to no plane when the change is undone; to
+    none, the previous WCS keeps its work offset."""
     import Path.Base.Util as PathUtil
 
     new = wcs_of(job)
@@ -195,14 +207,23 @@ def on_wcs_changed(job):
         return
     old = job.Document.getObject(old_name) if old_name else None
     follow = follows(job, new)
+    undoing = new is not None and new.Name == getattr(job, LAST_FROM, "")
+    unplaced = set(getattr(job, LAST_ADOPTED, []) or []) if undoing else set()
+    adopted = []
     for item in getattr(getattr(job, "Operations", None), "Group", []) or []:
         op = PathUtil.baseOp(item)
         if not hasattr(op, "Workplane"):
             continue
         current = op.Workplane
+        if op.Name in unplaced and old is not None and current == old:
+            op.Workplane = None  # it had no plane before the change this undoes
+            continue
         if current == new:
             continue
-        if (current is None and new is not None) or (follow and old is not None and current == old):
+        if current is None and new is not None:
+            op.Workplane = new
+            adopted.append(op.Name)
+        elif follow and old is not None and current == old:
             op.Workplane = new
     if old is not None and new is not None:
         mine, theirs = _fixture(new) or "", _fixture(old) or ""
@@ -212,6 +233,8 @@ def on_wcs_changed(job):
     if hasattr(job, LAST_FROM) and hasattr(job, LAST_MOVED):  # a job saved before they were
         setattr(job, LAST_FROM, old_name)
         setattr(job, LAST_MOVED, follow)
+    if hasattr(job, LAST_ADOPTED):
+        setattr(job, LAST_ADOPTED, adopted)
 
 
 def adopt_wcs(op):
