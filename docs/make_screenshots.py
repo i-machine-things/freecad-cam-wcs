@@ -150,7 +150,8 @@ def simulate(mw, job, direction, faster, index):
 
     def grab():  # each frame straight to a file: a long run does not pile up in memory
         path = os.path.join(FRAMES, "raw-%d-%04d.png" % (index, len(paths)))
-        gl.grab().toImage().save(path)
+        if not gl.grab().toImage().save(path):
+            raise RuntimeError("could not save the simulator frame %s" % path)
         paths.append(path)
 
     for _ in range(3000):

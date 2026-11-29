@@ -2,6 +2,7 @@
 """Headless tests for CAM WCS, against the G-code FreeCAD's own posts write. Run with
 tests/run_tests.sh, which installs the add-on in a throwaway profile."""
 
+import math
 import os
 import re
 import sys
@@ -22,6 +23,7 @@ from cam_wcs import hooks, model  # noqa: E402
 from common import (  # noqa: E402
     AT,
     BAR_AT,
+    BEVEL_ANGLE,
     BEVEL_LENGTH,
     BEVEL_X,
     NORMAL,
@@ -34,6 +36,7 @@ from common import (  # noqa: E402
     fourth_axis,
     edge_between,
     face_at,
+    faces_facing,
     make_job,
     pocket,
     vertex_at,
@@ -151,9 +154,58 @@ def near(a, b, tol=1e-3):
     return all(abs(x - y) <= tol for x, y in zip(a, b))
 
 
+def same_path(a, b, tol=1e-3):
+    """Two lists of cut points: the same points, in the same order."""
+    return len(a) == len(b) and all(near(p, q, tol) for p, q in zip(a, b))
+
+
 def refusal(job, name="linuxcnc"):
     try:
         post(job, name)
+    except Exception as e:
+        return str(e)
+    return None
+
+
+def b_axis_machine():
+    """A VMC with a B axis turning the table about Y, indexed by dynamic work offsets."""
+    from Machine.models.machine import AxisRole, Machine, RotaryAxis, RotationStrategy
+
+    m = Machine(name="VMC with B axis")
+    m.rotary_axes["B"] = RotaryAxis(
+        name="B",
+        rotation_vector=Vector(0, 1, 0),
+        min_limit=-360,
+        max_limit=360,
+        role=AxisRole.TABLE_ROTARY,
+        parent=None,
+        sequence=0,
+    )
+    m.kinematics.rotation_strategy = RotationStrategy.DWO
+    m.output.output_header = False
+    return m
+
+
+def post_on(job, machine, retract=True):
+    """The job's G-code from FreeCAD's Haas post on machine, with its Pre-Rotary Move
+    (G53 G0 Z0), or with none."""
+    p = Processor.PostProcessorFactory.get_post_processor(job, "haas")
+    p.reinitialize()
+    p._machine = machine
+    properties = machine.postprocessor_properties
+    saved = dict(properties)
+    if not retract:
+        properties["pre_rotary_move"] = ""  # export2 takes the post's values from the machine
+    try:
+        return "\n".join(g for _, g in p.export2())
+    finally:
+        properties.clear()
+        properties.update(saved)
+
+
+def refusal_on(job, machine, retract=True):
+    try:
+        post_on(job, machine, retract)
     except Exception as e:
         return str(e)
     return None
@@ -300,6 +352,15 @@ def main():
     vise.Fixture = "G54"
     message = refusal(op2) or ""
     check("a parallel plane sharing the WCS's work offset is refused", "of its own" in message, message[:160])
+    wcs2.Fixture = "G54.1 P1"
+    vise.Fixture = "g54.1  p01"
+    message = refusal(op2) or ""
+    check(
+        "work offsets are compared as the control reads them: g54.1  p01 is the WCS's G54.1 P1",
+        "of its own" in message and "G54.1 P1" in message,
+        message[:200],
+    )
+    wcs2.Fixture = ""
     vise.Fixture = "G55"
     g3 = post(op2)
     open(os.path.join(OUT, "op2-vise.ngc"), "w").write(g3)
@@ -373,6 +434,18 @@ def main():
         "and so does picking the old WCS again: the plane not in use gives the operations back",
         model.wcs_of(op2) == wcs2 and pocket2.Workplane == wcs2 and drill2.Workplane == wcs2 and other.Fixture == "",
     )
+    wcs2.Fixture = "G57"
+    model.set_wcs(op2, other)
+    went = (pocket2.Workplane, other.Fixture, wcs2.Fixture)
+    model.set_wcs(op2, wcs2)
+    check(
+        "a WCS's own work offset goes with the setup to a plane not in use, and comes back with it",
+        went == (other, "G57", "")
+        and pocket2.Workplane == wcs2 and drill2.Workplane == wcs2
+        and wcs2.Fixture == "G57" and other.Fixture == "",
+        "went %s, back %s %s" % (went[1:], wcs2.Fixture, other.Fixture),
+    )
+    wcs2.Fixture = ""
 
     # --- turned X: WCS parallel to the document's XY with X along the part's left edge ----
     turned, mt = make_job(doc, part, "Turned")
@@ -382,7 +455,8 @@ def main():
     )
     pocket(turned, mt, "Turned Pocket", face_at(mt, AT.z + 20, small=2500), ("5mm_Endmill", 1))
     doc.recompute()
-    b = bounds(cuts(post(turned), ["Turned Pocket"])["Turned Pocket"])
+    single = cuts(post(turned), ["Turned Pocket"])["Turned Pocket"]
+    b = bounds(single)
     check(
         "an edge turns the WCS's X: X along the part's left edge",
         near(b[:5], (22.5, 57.5, -52.5, -17.5, -10.0)),
@@ -404,9 +478,9 @@ def main():
     )
     each = fixtures_while(g5, "Turned Pocket")
     check(
-        "each fixture's repetition is cut alike (turned once, not twice)",
-        set(each) == {"G54", "G55"} and bounds(each["G54"]) == bounds(each["G55"]),
-        str({k: bounds(v) for k, v in each.items()}),
+        "each fixture's repetition cuts the one-fixture path, point by point (turned once, not twice)",
+        set(each) == {"G54", "G55"} and all(same_path(each[f], single) for f in ("G54", "G55")),
+        str({k: (len(v), bounds(v)) for k, v in each.items()}) + " one fixture: %d" % len(single),
     )
     turned.Fixtures = ["G54"]
     turned.OrderOutputBy = order
@@ -487,6 +561,14 @@ def main():
         and not any(line in ("G55", "G56") for line in lines),
         str([lines[lines.index(move) - 1] for move in moves]),
     )
+    clamp = fourth()
+    clamp.postprocessor_properties["post_rotary_move"] = "M10"
+    after = [line.strip() for line in post(job4, "haas", clamp).splitlines()]
+    check(
+        "and before its post-rotary move, as FreeCAD wraps a rotary move",
+        all(after[after.index(move) + 1] == "M10" for move in moves),
+        str([after[after.index(move) + 1] for move in moves]),
+    )
     under = {k: set(fixtures_while(haas, k, [o for o in labels4 if o != k])) for k in labels4}
     check(
         "each face is cut under its own work offset",
@@ -543,6 +625,10 @@ def main():
     back_plane.Fixture = "G55"
     message = refusal_of(job4, "haas", fourth()) or ""
     check("two planes on one work offset are refused", "both on work offset G55" in message, message[:140])
+    front_plane.Fixture, back_plane.Fixture = "G54.1 P2", "G54.1 P02"
+    message = refusal_of(job4, "haas", fourth()) or ""
+    check("G54.1 P02 is G54.1 P2, as the control reads it", "both on work offset G54.1 P2" in message, message[:140])
+    front_plane.Fixture = "G55"
     back_plane.Fixture = "G54"
     message = refusal_of(job4, "haas", fourth()) or ""
     check("a plane on the WCS's work offset (B0) is refused", "home position" in message, message[:140])
@@ -558,6 +644,13 @@ def main():
     doc.recompute()
     message = refusal_of(job4, "haas", fourth()) or ""
     check("a face the A axis cannot turn up is refused", "cannot turn" in message, message[:140])
+    message = refusal_of(job4, "haas") or ""
+    check(
+        "with no rotary in the machine, the job indexes about its first turned plane's axis "
+        "(here Y, B): the face turned about X is refused, not written as B0",
+        "Side Drill" in message and "B axis cannot turn" in message and "names no rotary axis" in message,
+        message[:240],
+    )
     model.set_plane([side4], front_plane)
     doc.removeObject(side_plane.Name)
     doc.recompute()
@@ -636,6 +729,32 @@ def main():
     check("the WCS's work offset (B0) is refused for another plane", "home position" in (offset_refusal(back_plane, "G54") or ""))
     check("one taken by a plane with another zero is refused", "already the work offset of Indexed Front" in (offset_refusal(back_plane, "G55") or ""))
     check("a word that is not a work offset is refused", "not a work offset" in (offset_refusal(back_plane, "G60") or ""))
+    message = offset_refusal(wcs4, "G55") or ""
+    check(
+        "the WCS cannot take a work offset another plane's zero is on",
+        "Indexed Front" in message and "another zero" in message and wcs4.Fixture == "",
+        message[:160],
+    )
+    check("one not in use it can", model.set_offset(job4, wcs4, "G58") == "G58" and model.wcs_offset(job4) == "G58")
+    model.set_offset(job4, wcs4, "")
+    back_plane.Fixture = "G54.1 P48"
+    check("after the last work offset, the first one free", model.next_fixture(job4) == "G56", str(model.next_fixture(job4)))
+    back_plane.Fixture = "G56"
+    planes_before = len(model.workplanes_of(job4))
+    saved = model.FIXTURES
+    model.FIXTURES = ["G54", "G55", "G56"]
+    try:
+        model.index_plane(job4, 33)
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    finally:
+        model.FIXTURES = saved
+    check(
+        "with every work offset in use, no index plane is made",
+        "in use" in message and len(model.workplanes_of(job4)) == planes_before,
+        message[:140],
+    )
     check("a free one is set, written as a work offset", model.set_offset(job4, back_plane, "g54.1p2") == "G54.1 P2" and back_plane.Fixture == "G54.1 P2")
     model.set_offset(job4, back_plane, "G56")
     mk, mm = make_job(doc, part, "MakeWcs")
@@ -694,6 +813,110 @@ def main():
     check("right pocket, turned up: X -5.5..5.5 Y 52.5..77.5 down to Z16", near(b[:5], (-5.5, 5.5, 52.5, 77.5, 16.0)), str(b))
     drilled = sorted({(round(x, 3) + 0.0, round(y, 3), round(z, 3)) for x, y, z in got_b[holes5.Label]})
     check("left holes, turned up: Y 95 and 105 on the axis, Z10", drilled == [(0.0, 95.0, 10.0), (0.0, 105.0, 10.0)], str(drilled))
+
+    # --- indexed: the bevel pocket on a plane tilted to a top WCS, a B axis indexing --------
+    ix, mx = make_job(doc, part, "Indexed")
+    model.wcs_from_selection(doc, [Sel(mx, [vertex_at(mx, AT + Vector(0, 0, 30))])], job=ix)
+    wcs_ix = model.wcs_of(ix)
+    top_ix = pocket(ix, mx, "Top Pocket", face_at(mx, AT.z + 20, small=2500), ("5mm_Endmill", 1))
+    bevel = PathWorkplane.createWorkplane(ix, label="Bevel", placement=wcs3.Placement)
+    side_ix = pocket(ix, mx, "Bevel Pocket", faces_facing(mx, NORMAL)[1], top_ix.ToolController)
+    side_ix.Workplane = bevel
+    doc.recompute()
+    side_ix.setExpression("StartDepth", None)
+    side_ix.StartDepth = 0.0
+    doc.recompute()
+    flat = (middle - 4.5, middle + 4.5, 22.5, 57.5, -4.0)  # the bevel pocket lying flat, as in Op3
+    b_axis = b_axis_machine()
+
+    gi = post_on(ix, b_axis)
+    open(os.path.join(OUT, "indexed-wcs-zero.ngc"), "w").write(gi)
+    # from the WCS's zero: the bevel's origin, turned with the table (B -32 degrees)
+    angle = math.radians(BEVEL_ANGLE)
+    shift = (BEVEL_X * math.cos(angle), 0.0, BEVEL_X * math.sin(angle))
+    want = (flat[0] + shift[0], flat[1] + shift[0], flat[2], flat[3], flat[4] + shift[2])
+    from_wcs = fixtures_while(gi, side_ix.Label, [top_ix.Label])
+    b = bounds(from_wcs.get("G54", [(0, 0, 0)]))
+    check(
+        "a tilted plane without a Fixture indexes from the WCS's zero, under the WCS's work offset",
+        set(from_wcs) == {"G54"} and near(b[:5], want),
+        "%s %s want %s" % (sorted(from_wcs), b, tuple(round(v, 3) for v in want)),
+    )
+    bevel.Fixture = "G55"
+    doc.recompute()
+    gi = post_on(ix, b_axis)
+    open(os.path.join(OUT, "indexed-own-offset.ngc"), "w").write(gi)
+    own = fixtures_while(gi, side_ix.Label, [top_ix.Label])
+    b = bounds(own.get("G55", [(0, 0, 0)]))
+    check(
+        "with a Fixture of its own it indexes from its own origin, under that work offset",
+        set(own) == {"G55"}
+        and near(b[:5], flat)
+        and set(fixtures_while(gi, top_ix.Label, [side_ix.Label])) == {"G54"},
+        "%s %s" % (sorted(own), b),
+    )
+    bevel.Fixture = "G54"
+    doc.recompute()
+    message = refusal_on(ix, b_axis) or ""
+    check(
+        "a tilted plane away from the WCS origin on the WCS's work offset is refused",
+        "Bevel" in message and "of its own" in message,
+        message[:200],
+    )
+    bevel.Fixture = "G55"
+    vise_ix = PathWorkplane.createWorkplane(
+        ix, label="Vise B", placement=Placement(wcs_ix.Placement.Base + Vector(0, 100, 0), wcs_ix.Placement.Rotation)
+    )
+    vise_ix.Fixture = "G55"
+    top_ix.Workplane = vise_ix
+    doc.recompute()
+    message = refusal_on(ix, b_axis) or ""
+    check(
+        "a tilted plane and a parallel one with two zeros on one Fixture are refused",
+        "both on work offset G55" in message,
+        message[:200],
+    )
+    # the WCS names a work offset of its own; the job's still have the WCS origin as their zero
+    bevel.Fixture = ""
+    wcs_ix.Fixture = "G56"
+    ix.Fixtures = ["G54", "G55"]
+    doc.recompute()
+    message = refusal_on(ix, b_axis) or ""
+    check(
+        "a plane with its own origin cannot take one of the job's work offsets, whatever the WCS names",
+        "Vise B" in message and "G55" in message and "of its own" in message,
+        message[:200],
+    )
+    wcs_ix.Fixture = ""
+    top_ix.Workplane = wcs_ix
+    doc.recompute()
+
+    # a fixture change runs where the rotaries are: here, turned for the bevel
+    order = ix.OrderOutputBy
+    ix.OrderOutputBy = "Fixture"
+    doc.recompute()
+    g6 = post_on(ix, b_axis)
+    open(os.path.join(OUT, "indexed-two-fixtures.ngc"), "w").write(g6)
+    lines = [line.strip() for line in g6.splitlines()]
+    at = lines.index("G55") if "G55" in lines else len(lines)
+    upto = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("(")), len(lines))
+    between = lines[at + 1 : upto]
+    retract = between.index("G53 G0 Z0") if "G53 G0 Z0" in between else None
+    check(
+        "a fixture change with the table turned moves to no height from the WCS; the Pre-Rotary "
+        "Move brings the tool clear",
+        retract is not None and not any(re.match(r"G0+ Z", line) for line in between[:retract]),
+        str(between),
+    )
+    message = refusal_on(ix, b_axis, retract=False) or ""
+    check(
+        "without a Pre-Rotary Move such a fixture change is refused",
+        "Pre-Rotary Move" in message and "G55" in message and side_ix.Label in message,
+        message[:200],
+    )
+    ix.Fixtures = ["G54"]
+    ix.OrderOutputBy = order
+    doc.recompute()
 
     # --- saved and opened again --------------------------------------------------------------
     path = os.path.join(OUT, "cam_wcs_test.FCStd")

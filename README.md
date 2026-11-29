@@ -43,14 +43,18 @@ They follow Mastercam's.
   parallel to it, is 3-axis work and posts from **its own plane's origin**. On the WCS that is
   the WCS origin. Another parallel plane, such as a second vise, needs a **Fixture** of its own
   (G55, G56 and so on) and posts from its origin under that work offset.
-- A work plane turned from the WCS (another face, on a 4th axis) also needs a work offset of
-  its own: that work offset holds the rotary's position as well as the plane's zero, both set
-  at the machine. The program never positions the rotary; see below.
-- When you make another plane the WCS and no operation is on that plane yet, the operations
-  on the old WCS move to it: the setup moves to that face. When the plane is already in use,
-  every operation keeps its plane, and the two planes trade work offsets: the new WCS takes
-  the job's, the home position (B0). Either way, making the old one the WCS again puts
-  everything back, so a wrong pick is easily put right.
+- A work plane turned from the WCS (another face, on a 4th axis) is reached with the rotary,
+  posted as the machine definition says (see below). With no rotation strategy declared, the
+  plane needs a work offset of its own, which holds the rotary's position as well as the
+  plane's zero, both set at the machine, and the program never positions the rotary. With a
+  programmed rotary (DWO, TWP), FreeCAD 26.3's own rotary positioning works from the WCS's
+  zero, or, for a plane with a work offset of its own, from that plane's origin under that
+  work offset, set with the rotary at 0.
+- When you make another plane the WCS, it takes the old WCS's work offset, the home position
+  (B0), and the old WCS takes the new one's. If no operation is on that plane yet, the
+  operations on the old WCS move to it too: the setup moves to that face. If the plane is
+  already in use, every operation keeps its plane. Either way, making the old one the WCS
+  again puts everything back, so a wrong pick is easily put right.
 - A job without a WCS is posted exactly as FreeCAD posts it.
 
 ## The simulator
@@ -113,14 +117,17 @@ FreeCAD 26.3's **Machine Editor**:
   transform** is refused, as FreeCAD refuses it.
 
 Before each index comes the machine's **Pre-Rotary Move**, which should clear the tool before
-the table turns: FreeCAD's Haas post writes `G53 G0 Z0`.
+the table turns: FreeCAD's Haas post writes `G53 G0 Z0`. After the index line comes the
+machine's **Post-Rotary Move**, if it has one: clamping the table's brake, say. FreeCAD wraps
+its own rotary moves the same way.
 
 With no strategy declared, a plane turned from the WCS without a work offset of its own is
 refused, and so is one the rotary cannot turn to face the tool: a face tilted about Y on an A
-axis, say. With a programmed rotary, CAM WCS checks every index position the same way:
-FreeCAD 26.3's own solver for a single rotary axis can pick a half turn the wrong way, which
-would cut from inside the table, so CAM WCS puts the right angle in its place, or refuses to
-post.
+axis, say. A machine definition without a rotary axis indexes about the axis of the job's
+first turned plane, so a plane turned about the other one is refused. With a programmed
+rotary, CAM WCS checks every index position the same way: FreeCAD 26.3's own solver for a
+single rotary axis can pick a half turn the wrong way, which would cut from inside the table,
+so CAM WCS puts the right angle in its place, or refuses to post.
 
 The CAM Simulator cuts straight down only, so it shows an indexed job one index position at a
 time. Uncheck operations in its list to choose which. The Report view names the ones left out.
@@ -139,7 +146,8 @@ faces. The examples are for a B axis; for an A axis read X for Y.
      position (the program writes `G0 G55 B0`), **Dynamic work offset (DWO)** when the post is
      to program the angle and the control applies its center of rotation;
    - a **Pre-Rotary Move** that clears the tool before the table turns (`G53 G0 Z0`, or
-     `G28 G91 Z0` and `G90`);
+     `G28 G91 Z0` and `G90`), and a **Post-Rotary Move** for what follows the turn, if
+     anything (clamping the table's brake, say);
    - its post-processor (Fanuc, Haas, ...).
 2. **One job per clamping.** The faces the rotary reaches in one clamping are one job. A
    refixture (the part flipped, or set in an angle fixture) is a new job on the same model:

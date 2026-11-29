@@ -214,11 +214,6 @@ class WorkplanPlanes:
         self.offset.setObjectName("camWcsOffset")
         self.offset.setEditable(True)
         self.offset.addItems(model.FIXTURES[:16])
-        self.offset.setToolTip(
-            "The plane's work offset, set on the machine with the rotary at 0 (B0); the control\n"
-            "moves it about its center of rotation when it indexes. The WCS is on the job's\n"
-            "(G54); every other plane needs one of its own."
-        )
         self.make = QtGui.QPushButton("Make WCS")
         self.make.setObjectName("camWcsMakeWcs")
         self.make.setToolTip(
@@ -238,11 +233,6 @@ class WorkplanPlanes:
         self.axis.setCurrentIndex(self.axis.findData(model.index_axis(self.job)))
         self.add = QtGui.QPushButton("Add Index Plane")
         self.add.setObjectName("camWcsAddPlane")
-        self.add.setToolTip(
-            "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
-            "origin and a work offset of its own, the next the job does not use. Move its origin\n"
-            "to where that work offset is set on the machine, with the rotary at 0 (B0)."
-        )
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
         self.status.setWordWrap(True)
@@ -263,6 +253,10 @@ class WorkplanPlanes:
         self.fill()
         self.fill_column()
         self.show_offset()
+        self.explain()
+        tabs = getattr(panel.form, "currentChanged", None)
+        if tabs is not None:
+            tabs.connect(self.explain)  # the machine may have changed on the Output tab
         self.apply.clicked.connect(self.set_selected)
         self.add.clicked.connect(self.add_index_plane)
         self.combo.currentIndexChanged.connect(self.show_offset)
@@ -271,6 +265,37 @@ class WorkplanPlanes:
         self.tree.itemSelectionChanged.connect(self.follow_selection)
         self.tree.currentItemChanged.connect(self.follow_selection)
         panel._camWcsPlanes = self
+
+    TIPS = {
+        "offsets": (
+            "The plane's work offset. With no rotation strategy declared in the machine\n"
+            "definition, it holds the rotary's position as well as the face's zero, both set at\n"
+            "the machine with that face indexed up: every index is one line, G0 G55 B0. The WCS\n"
+            "is the home position (B0), on the job's work offset (G54); every other plane needs\n"
+            "one of its own.",
+            "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
+            "origin and a work offset of its own, the next the job does not use. Move its origin\n"
+            "to that face's zero. At the machine, index until the face is up and set its zero and\n"
+            "the rotary's position in that work offset.",
+        ),
+        "programmed": (
+            "The plane's work offset, set on the machine with the rotary at 0 (B0): the program\n"
+            "positions the rotary, and the control moves the zero about its center of rotation\n"
+            "(DWO). A turned plane without one of its own is cut from the WCS's zero. The WCS is\n"
+            "on the job's work offset (G54).",
+            "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
+            "origin and a work offset of its own, the next the job does not use. Move its origin\n"
+            "to where that work offset is set on the machine, with the rotary at 0 (B0).",
+        ),
+    }
+
+    def explain(self, *_):
+        """The setup the tooltips describe follows the machine's rotation strategy: with none
+        declared, each work offset holds its face's rotary position and zero; with one, every
+        work offset is set with the rotary at 0."""
+        offset, add = self.TIPS[model.job_index_mode(self.job)]
+        self.offset.setToolTip(offset)
+        self.add.setToolTip(add)
 
     def plane(self):
         name = self.combo.currentData()
@@ -452,14 +477,17 @@ def _simulator(m):
 
 def poses(wcs, ops):
     """ops grouped by the way the machine holds the part for them, in order: [(turn, [op])].
-    turn is the rotation of their plane from the WCS: none for the WCS and planes parallel
-    to it, an index position otherwise."""
+    turn is the rotation of the first one's plane from the WCS: none for the WCS and planes
+    parallel to it, an index position otherwise. Planes with one tool axis (+Z) share an
+    index position whichever way their X points: the path of each is turned into the
+    group's frame when it is played."""
     groups = []
     for op in ops:
         rel = model.relative(wcs, op.Placement)
         turn = FreeCAD.Rotation() if model.is_parallel(rel) else rel.Rotation
+        axis = turn.multVec(model.Z)
         for rotation, members in groups:
-            if rotation.isSame(turn, 1e-9):
+            if rotation.multVec(model.Z).isEqual(axis, model.TILT_TOLERANCE):
                 members.append(op)
                 break
         else:

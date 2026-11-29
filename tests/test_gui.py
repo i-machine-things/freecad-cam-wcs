@@ -198,6 +198,26 @@ def main():
         str(stock),
     )
     shot(mw, "simulator.png")
+
+    # planes with one tool axis are one index position, whichever way their X points
+    from types import SimpleNamespace
+
+    from cam_wcs import gui as wcs_gui
+
+    tilt = FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 32)
+    spun = tilt.multiply(FreeCAD.Rotation(FreeCAD.Vector(0, 0, 1), 90))  # its +Z, X turned 90
+    planes = (("tilted", tilt), ("tilted, X turned", spun), ("level", FreeCAD.Rotation()))
+    fakes = [
+        SimpleNamespace(Label=name, Placement=wcs.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), r)))
+        for name, r in planes
+    ]
+    groups = wcs_gui.poses(wcs, fakes)
+    names = [[op.Label for op in members] for _, members in groups]
+    check(
+        "planes with one tool axis share an index position, the first one's turn its frame",
+        names == [["tilted", "tilted, X turned"], ["level"]] and groups[0][0].isSame(tilt, 1e-9),
+        str(names),
+    )
     FreeCADGui.Control.closeDialog()
     settle(10)
 
@@ -225,6 +245,31 @@ def main():
         str(column),
     )
     shot(panel.form, "workplan.png")
+    check(
+        "with no rotation strategy, the tooltips say each work offset holds its face's rotary position",
+        "holds the rotary's position" in planes.offset.toolTip() and "rotary's position" in planes.add.toolTip(),
+        planes.offset.toolTip(),
+    )
+    from cam_wcs import model as wcs_model
+
+    saved_mode = wcs_model.job_index_mode
+    wcs_model.job_index_mode = lambda job: "programmed"
+    try:
+        panel.form.setCurrentIndex(0)  # the Workplan shown again: the machine may have changed
+        for tabs in [panel.form]:
+            for i in range(tabs.count()):
+                if tabs.widget(i).objectName() == "tabWorkplan":
+                    tabs.setCurrentIndex(i)
+        settle(5)
+        programmed = planes.offset.toolTip(), planes.add.toolTip()
+    finally:
+        wcs_model.job_index_mode = saved_mode
+        planes.explain()
+    check(
+        "with a programmed rotary, they say every work offset is set with the rotary at 0",
+        "with the rotary at 0" in programmed[0] and "with the rotary at 0" in programmed[1],
+        programmed[0],
+    )
     back_plane = back4.Workplane
     front_plane = front4.Workplane
 

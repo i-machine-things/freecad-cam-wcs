@@ -265,9 +265,16 @@ def _own(postables):
             seen.add(id(item))
 
 
-def _clearances(job, wcs, postables):
+def _clearances(job, wcs, postables, retract=True):
     """Before a second fixture FreeCAD moves to the stock's top plus the clearance offset,
-    on the document's Z. In a job with a WCS the program's Z is the WCS's."""
+    on the document's Z. In a job with a WCS the program's Z is the WCS's: the job's work
+    offsets all have the WCS origin as their zero (model.home_offsets).
+
+    The move runs where the rotaries are, and a fixture change does not move them. After an
+    operation that left the table turned, a height measured from the WCS does not clear the
+    turned part, so the move is left out: FreeCAD commands the next operation's pose after
+    the change and brings the tool clear first, with the machine's Pre-Rotary Move. A
+    machine without one (retract False) cannot post such a job."""
     import Path
 
     bb = job.Stock.Shape.BoundBox
@@ -279,13 +286,30 @@ def _clearances(job, wcs, postables):
         for z in (bb.ZMin, bb.ZMax)
     )
     clearance = top + job.SetupSheet.ClearanceHeightOffset.Value
+    turned = None  # the operation that left the table turned, if the last one did
     for _, items in postables:
         for item in items:
+            if item.item_type == "operation" and item.source is not None:
+                placement = getattr(item.source, "Placement", None) or FreeCAD.Placement()
+                turned = None if model.is_parallel(model.relative(wcs, placement)) else item.source
+                continue
             if item.item_type != "fixture" or item.source is not None:
                 continue
             commands = item.path.Commands
-            if len(commands) > 1 and commands[1].Name in ("G0", "G00") and set(commands[1].Parameters) == {"Z"}:
+            if not (len(commands) > 1 and commands[1].Name in ("G0", "G00") and set(commands[1].Parameters) == {"Z"}):
+                continue
+            if turned is None:
                 item.path = Path.Path([commands[0], Path.Command("G0", {"Z": clearance})] + commands[2:])
+                continue
+            if not retract:
+                raise model.Refusal(
+                    "%s changes to work offset %s with the table still turned for %s, and the "
+                    "machine has no Pre-Rotary Move to bring the tool clear before the table turns "
+                    "back: a clearance height measured from the WCS does not clear the turned part. "
+                    "Set the machine's Pre-Rotary Move (Machine Editor, for example G53 G0 Z0)."
+                    % (job.Label, commands[0].Name, getattr(turned, "Label", "?"))
+                )
+            item.path = Path.Path([commands[0]] + commands[2:])
 
 
 @hook("Path.Post.Processor")
@@ -309,29 +333,38 @@ def _post(m):
     def refused(job, source, refusal):
         return CAMValueError(str(refusal), job=job, operation=source)
 
-    def frame_all(job, wcs, postables, mode="offsets", legacy=False, machine=None):
+    def frame_all(job, wcs, postables, mode="offsets", legacy=False, machine=None, retract=True, index=None):
         """Frame every operation item: post_frame's answer for each, refusals raised, one
-        work offset never used for two zeros. Yields (item, shown, turn, fixture)."""
+        work offset never used for two zeros. Yields (item, shown, turn, fixture).
+        retract: the machine has a Pre-Rotary Move. index: with "offsets", the rotary the
+        export indexes with (model.index_axis_of), the same for every operation."""
         _own(postables)
-        _clearances(job, wcs, postables)
+        try:
+            _clearances(job, wcs, postables, retract)
+        except model.Refusal as e:
+            raise refused(job, None, e)
         zeros = {}
         for _, items in postables:
             for item in items:
                 if item.item_type != "operation" or item.source is None:
                     continue
                 try:
-                    shown, turn, fixture = model.post_frame(job, wcs, item.source, mode, legacy, machine)
+                    shown, turn, fixture = model.post_frame(job, wcs, item.source, mode, legacy, machine, index)
                     own = model.own_offset(job, wcs, item.source)
                     if own is not None:
                         word, (origin, axis), label = own
-                        home = model.wcs_offset(job)
-                        if model.normal_word(word) == home and (
+                        if mode != "offsets":
+                            # a programmed rotary: the work offset is set with the rotary at 0,
+                            # so its zero is only its origin
+                            axis = model.Z
+                        home = model.home_offsets(job, wcs)
+                        if word in home and (
                             origin.Length > model.ORIGIN_TOLERANCE or not axis.isEqual(model.Z, 1e-6)
                         ):
                             raise model.Refusal(
-                                "Work plane %s is on %s, the work offset of the WCS %s, its home "
-                                "position (B0). Give %s a work offset of its own, such as %s."
-                                % (label, home, wcs.Label, label, model.next_fixture(job))
+                                "Work plane %s is on %s, a work offset of the WCS %s, the home "
+                                "position (B0). Give %s a work offset of its own%s."
+                                % (label, word, wcs.Label, label, model.such_as(job))
                             )
                         first = zeros.setdefault(word, (origin, axis, label))
                         if (first[0] - origin).Length > model.ORIGIN_TOLERANCE or not first[1].isEqual(axis, 1e-6):
@@ -353,14 +386,24 @@ def _post(m):
             machine = getattr(self, "_machine", None)
             strategy = self._rotation_strategy()
             mode = model.index_mode(strategy)  # the machine definition's rotation strategy
-            letter = model.index_letter(job, machine) if mode == "offsets" else None
+            retract = bool((getattr(self, "values", {}).get("PRE_ROTARY_MOVE") or "").strip())
+            index = None
             if mode == "offsets":
+                sources = [
+                    item.source
+                    for _, items in postables
+                    for item in items
+                    if item.item_type == "operation" and item.source is not None
+                ]
+                index = model.index_axis_of(job, machine, sources)
                 # the rotary is never programmed: each plane's work offset holds its position
                 # and its zero, set at the machine. So for this export FreeCAD poses nothing.
                 self._rotation_strategy = lambda: None
             framed = []
             try:
-                for item, shown, turn, fixture in frame_all(job, wcs, postables, mode, machine=machine):
+                for item, shown, turn, fixture in frame_all(
+                    job, wcs, postables, mode, machine=machine, retract=retract, index=index
+                ):
                     if turn is not None:
                         item.path = PathUtil.applyPlacementToPath(turn, item.path)
                     item.data[FIXTURE_KEY] = fixture
@@ -377,8 +420,8 @@ def _post(m):
                 self.__dict__.pop("_rotation_strategy", None)
             for item, _ in framed:
                 item.data["placed"] = True  # a legacy-style getPathWithPlacement() adds nothing
-            if letter:
-                offset_lines(self, result, letter)
+            if index is not None:
+                offset_lines(self, result, index[0])
             elif strategy is not None and strategy.value == "dwo":
                 index_lines(self, result)
             return result
@@ -389,8 +432,9 @@ def _post(m):
         """Each index is one line: G0, the work offset, the rotary at 0 (G0 G55 B0.000). The
         work offset holds the rotary's position and the plane's zero, set at the machine; the
         program never positions the rotary. The line comes before the first operation of a
-        section and wherever the work offset changes, after the machine's Pre-rotary move,
-        which clears the tool before the table turns; a plane's own Fixture line goes."""
+        section and wherever the work offset changes, between the machine's Pre-Rotary Move,
+        which clears the tool before the table turns, and its Post-Rotary Move, as FreeCAD
+        wraps a rotary move; a plane's own Fixture line goes."""
         zero = "%s%s" % (letter, processor._format_angle(0.0))
         setup = {m.Constants.DATA_OPERATION_SETUP: True}
         for _, items in sections:
@@ -407,6 +451,7 @@ def _post(m):
                 if item.item_type == "operation" and current is not None and current != indexed:
                     out.extend(processor._operation_setup(processor._rotary_block_postables("PRE_ROTARY_MOVE")))
                     out.append(processor._make_postable("Index", "G0 %s %s" % (current, zero), dict(setup)))
+                    out.extend(processor._operation_setup(processor._rotary_block_postables("POST_ROTARY_MOVE")))
                     indexed = current
                 out.append(item)
             items[:] = out
@@ -460,7 +505,7 @@ def _post(m):
                     job=getattr(self, "_job", None),
                     operation=item.source,
                 )
-            return word.upper()
+            return model.normal_word(word)
 
         return _plane_fixture_of
 

@@ -145,15 +145,13 @@ def unused(job, plane):
 
 
 def on_wcs_changed(job):
-    """After job's WCS changed. Either way, making the previous plane the WCS again puts
-    everything back, so a wrong pick is put right by picking the right one.
-
-    To a plane not in use (unused), or to none: the operations on the previous WCS go with
-    it, the setup moving to that face.
-    To a plane in use: every operation keeps its plane, and the two planes trade work
-    offsets: the new WCS takes the previous one's (the job's own, normally: the home
-    position, B0), the previous one the new one's.
-    Operations with no work plane go to the new WCS."""
+    """After job's WCS changed. The new WCS takes the previous one's work offset, the home
+    position (B0): the job's own, normally, or the one the previous WCS named; the previous
+    WCS takes the new one's. To a plane not in use (unused), the operations on the previous
+    WCS go with it too, the setup moving to that face; to a plane in use, every operation
+    keeps its plane. Either way, making the previous plane the WCS again puts everything
+    back, so a wrong pick is put right by picking the right one. Operations with no work
+    plane go to the new WCS; to none, the previous WCS keeps its work offset."""
     import Path.Base.Util as PathUtil
 
     new = wcs_of(job)
@@ -172,7 +170,7 @@ def on_wcs_changed(job):
             continue
         if (current is None and new is not None) or (follow and old is not None and current == old):
             op.Workplane = new
-    if not follow and old is not None:
+    if old is not None and new is not None:
         mine, theirs = _fixture(new) or "", _fixture(old) or ""
         if mine != theirs:
             new.Fixture, old.Fixture = theirs, mine
@@ -210,6 +208,13 @@ def tool_axis_in_wcs(obj, tool_axis):
     return None if axis.isEqual(Z, TILT_TOLERANCE) else axis
 
 
+def normal_word(word):
+    """A work offset as the control reads it: upper case, one space before a P number, and
+    the P number as a number, as FreeCAD's post writes it ("g54.1p03" is "G54.1 P3")."""
+    word = " ".join((word or "").upper().replace("P", " P").split())
+    return re.sub(r" P0+(?=\d)", " P", word)
+
+
 def _fixture(plane):
     value = (getattr(plane, "Fixture", "") or "").strip() if plane is not None else ""
     return value or None
@@ -230,7 +235,27 @@ def index_mode(strategy):
     return "offsets" if value in (None, "none") else "programmed"
 
 
-def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None):
+def job_index_mode(job):
+    """index_mode for job's machine, as its post will read the machine's rotation strategy."""
+    try:
+        machine = job.Proxy.getMachine()
+    except Exception:
+        machine = None
+    strategy = None
+    if machine is not None and getattr(machine, "has_rotary_axes", False):
+        strategy = getattr(getattr(machine, "kinematics", None), "rotation_strategy", None)
+    return index_mode(strategy)
+
+
+def home_offsets(job, wcs):
+    """The work offsets whose zero is the WCS origin: the WCS's own Fixture, and the job's
+    work offsets, which FreeCAD selects before each repetition of the program and follows
+    with a move to the clearance height, measured from the WCS."""
+    words = [normal_word(_fixture(wcs))] if _fixture(wcs) else []
+    return words + [normal_word(f) for f in job.Fixtures if normal_word(f) not in words]
+
+
+def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None, index=None):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
     mode "offsets" (index_mode): every plane is on a work offset of its own, which holds the
@@ -242,8 +267,9 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None):
     Returns (shown, turn, fixture):
       shown   the Placement the post is to read for it: none (identity) for a plane posted from
               its own zero without a programmed rotary; for a turned plane with a programmed
-              rotary, its turn from the WCS (from its own zero, on its own work offset) or its
-              placement from the WCS (from the WCS's zero);
+              rotary, its turn from the WCS when its plane has a Fixture of its own (it posts
+              from its own origin, that work offset set with the rotary at 0), else its
+              placement from the WCS (it posts from the WCS's zero);
       turn    the turn about Z that brings its path into the machine's axes about its own
               origin: a parallel plane's turned X, or with "offsets" a turned plane's X as the
               rotary leaves it; else None;
@@ -258,6 +284,24 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None):
     rel = relative(wcs, placement)
 
     if not is_parallel(rel):
+        if mode == "programmed" and not legacy:
+            fixture = _fixture(plane)
+            if fixture is None:
+                # indexed from the WCS's zero, under the WCS's work offset; the control moves
+                # that zero about its center of rotation as the rotary turns
+                return rel, None, _fixture(wcs)
+            # indexed from its own origin, under its own work offset, set with the rotary at 0
+            home = home_offsets(job, wcs)
+            if normal_word(fixture) in home and rel.Base.Length > ORIGIN_TOLERANCE:
+                raise Refusal(
+                    "%s indexes from the origin of work plane %s, %s from the WCS origin, but "
+                    "%s's Fixture %s has the WCS origin as its zero (the job's work offsets: %s). "
+                    "Give %s a Fixture of its own, such as %s, or clear its Fixture to index "
+                    "from the WCS's zero."
+                    % (label, plane.Label, _length(rel.Base.Length), plane.Label, fixture,
+                       ", ".join(home), plane.Label, _next_fixture(home))
+                )
+            return FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation), None, None
         if plane is None:
             raise Refusal(
                 "%s has no work plane, so it is in the document's XY, which is turned from %s's "
@@ -269,25 +313,25 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None):
                 "cannot index to it. Use a post-processor of the current kind."
                 % (label, plane.Label, job.Label, wcs.Label)
             )
-        if mode == "programmed":
-            if _fixture(plane):
-                # its own work offset, set with the rotary at 0: the control moves that zero
-                # about its center of rotation; the path from it, in the machine's axes
-                return FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation), None, None
-            # under the WCS's work offset: from the WCS's zero, which the control moves
-            return rel, None, _fixture(wcs)
         if _fixture(plane) is None:
             raise Refusal(
                 "%s is on work plane %s, turned from %s's WCS %s. Each plane needs a work offset of "
-                "its own, which holds its rotary position: give %s one, such as %s (Job editor, "
-                "Workplan tab)." % (label, plane.Label, job.Label, wcs.Label, plane.Label, next_fixture(job))
+                "its own, which holds its rotary position: give %s one%s (Job editor, Workplan "
+                "tab)." % (label, plane.Label, job.Label, wcs.Label, plane.Label, such_as(job))
             )
-        letter, axis = index_axis_of(job, machine, rel)
+        letter, axis = index or index_axis_of(job, machine, [source])
         turn = index_turn(rel, axis)
         if turn is False:
+            why = ""
+            if _machine_axis(machine) is None:
+                name = "X" if axis.isEqual(AXES["X"], 1e-6) else "Y"
+                count = len(getattr(machine, "rotary_axes", None) or {})
+                why = ": the machine definition names %s, so the job indexes about %s (%s), as its first turned plane does" % (
+                    "more than one rotary axis" if count > 1 else "no rotary axis", name, letter
+                )
             raise Refusal(
-                "%s is on work plane %s, which the %s axis cannot turn to face the tool."
-                % (label, plane.Label, letter)
+                "%s is on work plane %s, which the %s axis cannot turn to face the tool%s."
+                % (label, plane.Label, letter, why)
             )
         return FreeCAD.Placement(), turn, None
 
@@ -314,53 +358,67 @@ def post_frame(job, wcs, source, mode="offsets", legacy=False, machine=None):
             "current kind, or put the operation on %s." % (label, plane.Label, where, wcs.Label)
         )
     fixture = _fixture(plane)
-    used = [_fixture(wcs).upper()] if _fixture(wcs) else [f.upper() for f in job.Fixtures]
+    used = home_offsets(job, wcs)
     if fixture is None:
         raise Refusal(
             "%s posts from the origin of work plane %s, %s, so the machine needs a work offset "
             "for it: set %s's Fixture to one the job does not use for its WCS (%s), such as %s."
             % (label, plane.Label, where, plane.Label, ", ".join(used) or "none", _next_fixture(used))
         )
-    if fixture.upper() in used:
+    if normal_word(fixture) in used:
         raise Refusal(
-            "%s posts from the origin of work plane %s, %s, but %s's Fixture %s is the WCS's "
-            "work offset too. Give %s a Fixture of its own, such as %s."
-            % (label, plane.Label, where, plane.Label, fixture, plane.Label, _next_fixture(used))
+            "%s posts from the origin of work plane %s, %s, but %s's Fixture %s has the WCS "
+            "origin as its zero (the job's work offsets: %s). Give %s a Fixture of its own, "
+            "such as %s."
+            % (label, plane.Label, where, plane.Label, fixture, ", ".join(used), plane.Label,
+               _next_fixture(used))
         )
     return FreeCAD.Placement(), turn, None
 
 
-def index_axis_of(job, machine=None, rel=None):
-    """(letter, axis in the WCS) of the rotary job indexes with: the machine's one rotary
-    axis if it has one; else how the plane (rel) turns, about X an A axis, about Y a B axis;
-    else the job's default (index_axis)."""
+def _machine_axis(machine):
+    """(letter, axis) of the machine's rotary axis, when it has exactly one; else None."""
     axes = list((getattr(machine, "rotary_axes", None) or {}).values())
     if len(axes) == 1:
         v = FreeCAD.Vector(axes[0].rotation_vector)
         if v.Length > 1e-9:
             return axes[0].name, v.normalize()
-    if rel is not None:
+    return None
+
+
+def index_axis_of(job, machine=None, sources=None):
+    """(letter, axis in the WCS) of the one rotary an export of job indexes with, so that
+    every plane is checked against the axis its index lines name: the machine's one rotary
+    axis if it has one; else the one the first plane turned from the WCS turns about, among
+    the planes of sources (the operations posted, in order; the job's work planes when None):
+    about X an A axis, about Y a B axis, turned any other way the job's default (index_axis).
+    None for an export that does not index: no rotary on the machine and no plane turned."""
+    import Path.Base.Util as PathUtil
+
+    found = _machine_axis(machine)
+    if found is not None:
+        return found
+    wcs = wcs_of(job)
+    if wcs is None:
+        return None
+    if sources is None:
+        placements = [plane.Placement for plane in workplanes_of(job)]
+    else:
+        placements = [
+            getattr(source, "Placement", None) or FreeCAD.Placement()
+            for source in sources
+            if PathUtil.workplaneObjectForOp(source) is not None
+        ]
+    for placement in placements:
+        rel = relative(wcs, placement)
+        if is_parallel(rel):
+            continue
         axis = rel.Rotation.Axis
         for letter, name in (("A", "X"), ("B", "Y")):
             if axis.isEqual(AXES[name], 1e-6) or axis.isEqual(-AXES[name], 1e-6):
                 return letter, AXES[name]
-    name = index_axis(job)
-    return ("A" if name == "X" else "B"), AXES[name]
-
-
-def index_letter(job, machine=None):
-    """The rotary word an index line writes (B in G0 G55 B0), or None for a job that does
-    not index: no rotary on the machine and no plane turned from the WCS."""
-    axes = list((getattr(machine, "rotary_axes", None) or {}).values())
-    if len(axes) == 1:
-        return axes[0].name
-    wcs = wcs_of(job)
-    if wcs is None:
-        return None
-    for plane in workplanes_of(job):
-        rel = relative(wcs, plane.Placement)
-        if not is_parallel(rel):
-            return index_axis_of(job, None, rel)[0]
+        name = index_axis(job)
+        return ("A" if name == "X" else "B"), AXES[name]
     return None
 
 
@@ -390,27 +448,28 @@ def _legacy_fixture(job, label, plane, word):
     Fixture the WCS (or the operation's plane) names must be the job's one work offset."""
     if word is None:
         return
-    fixtures = [f.upper() for f in job.Fixtures]
-    if fixtures != [word.upper()]:
+    fixtures = [normal_word(f) for f in job.Fixtures]
+    if fixtures != [normal_word(word)]:
         raise Refusal(
             "%s runs under %s, the Fixture of work plane %s, and a legacy post-processor can only "
             "use the job's own work offsets (%s). Set the job's work coordinate system to %s alone "
             "(Job editor, Output tab), or use a post-processor of the current kind."
-            % (label, word.upper(), plane.Label, ", ".join(fixtures) or "none", word.upper())
+            % (label, normal_word(word), plane.Label, ", ".join(fixtures) or "none", normal_word(word))
         )
 
 
 def own_offset(job, wcs, source):
     """(Fixture word, origin and tool axis in the WCS, plane label) for an operation whose
-    plane, not the WCS, names a work offset of its own; None for any other. Two planes on
-    one work offset must share its zero."""
+    plane, not the WCS, names a work offset of its own, whether the plane is parallel to the
+    WCS or turned from it; None for any other. Two planes on one work offset must share its
+    zero."""
     import Path.Base.Util as PathUtil
 
     plane = PathUtil.workplaneObjectForOp(source)
     if plane is None or plane == wcs or _fixture(plane) is None:
         return None
     rel = relative(wcs, getattr(source, "Placement", None) or FreeCAD.Placement())
-    return _fixture(plane).upper(), (rel.Base, rel.Rotation.multVec(Z)), plane.Label
+    return normal_word(_fixture(plane)), (rel.Base, rel.Rotation.multVec(Z)), plane.Label
 
 
 def _next_fixture(used):
@@ -470,20 +529,25 @@ def index_axis(job):
 
 def next_fixture(job):
     """The work offset after the highest one job uses (its own, and its work planes'), as
-    Mastercam numbers a new plane's: each plane of a job on a work offset of its own."""
-    used = [f.upper() for f in getattr(job, "Fixtures", []) or []] + [wcs_offset(job)]
-    used += [normal_word(_fixture(p)) for p in workplanes_of(job) if _fixture(p)]
+    Mastercam numbers a new plane's: each plane of a job on a work offset of its own. After
+    the last one, the first one free; None when every one is in use."""
+    used = set(home_offsets(job, wcs_of(job))) | {wcs_offset(job)}
+    used |= {normal_word(_fixture(p)) for p in workplanes_of(job) if _fixture(p)}
     known = [FIXTURES.index(w) for w in used if w in FIXTURES]
-    return FIXTURES[min(max(known) + 1 if known else 0, len(FIXTURES) - 1)]
+    start = max(known) + 1 if known else 0
+    for word in FIXTURES[start:] + FIXTURES[:start]:
+        if word not in used:
+            return word
+    return None
+
+
+def such_as(job):
+    """", such as G56": the work offset to suggest for a plane of job, if one is free."""
+    word = next_fixture(job)
+    return ", such as %s" % word if word else ""
 
 
 FIXTURE_WORD = re.compile(r"^G5[4-9](\.[1-9])?( P\d+)?$")
-
-
-def normal_word(word):
-    """A work offset as written: upper case, one space before a P number ("G54.1 P3")."""
-    word = " ".join((word or "").upper().replace("P", " P").split())
-    return word
 
 
 def wcs_offset(job):
@@ -491,7 +555,7 @@ def wcs_offset(job):
     the job's first work offset (G54)."""
     wcs = wcs_of(job)
     word = _fixture(wcs) if wcs is not None else None
-    fixtures = [f.upper() for f in getattr(job, "Fixtures", []) or []]
+    fixtures = [normal_word(f) for f in getattr(job, "Fixtures", []) or []]
     return normal_word(word) if word else (fixtures[0] if fixtures else "G54")
 
 
@@ -512,13 +576,25 @@ def set_offset(job, plane, word):
         raise Refusal("%s is not a work offset (G54 to G59.9, or G54.1 Pn)." % word)
     wcs = wcs_of(job)
     if plane == wcs:
-        fixtures = [f.upper() for f in job.Fixtures]
+        fixtures = [normal_word(f) for f in job.Fixtures]
+        home = word or (fixtures[0] if fixtures else "G54")
+        for other in workplanes_of(job):
+            if other == wcs or normal_word(_fixture(other)) != home:
+                continue
+            o, a = _zero(job, other)
+            if o.Length > ORIGIN_TOLERANCE or not a.isEqual(Z, 1e-6):
+                raise Refusal(
+                    "%s is the work offset of %s, which has another zero, so it cannot be the "
+                    "WCS's as well, the home position (B0). Give %s another one first, or pick "
+                    "another for the WCS." % (home, other.Label, other.Label)
+                )
         plane.Fixture = "" if not word or (fixtures and word == fixtures[0]) else word
         return word or wcs_offset(job)
-    if word and word == wcs_offset(job):
+    home = set(home_offsets(job, wcs)) | {wcs_offset(job)}
+    if word and word in home:
         raise Refusal(
-            "%s is the work offset of the WCS%s, the home position (B0). Give %s another one, "
-            "such as %s." % (word, " %s" % wcs.Label if wcs else "", plane.Label, next_fixture(job))
+            "%s is the work offset of the WCS%s, the home position (B0). Give %s another one%s."
+            % (word, " %s" % wcs.Label if wcs else "", plane.Label, such_as(job))
         )
     if word:
         origin, axis = _zero(job, plane)
@@ -529,7 +605,7 @@ def set_offset(job, plane, word):
             if (o - origin).Length > ORIGIN_TOLERANCE or not a.isEqual(axis, 1e-6):
                 raise Refusal(
                     "%s is already the work offset of %s, which has another zero. Give %s "
-                    "another one, such as %s." % (word, other.Label, plane.Label, next_fixture(job))
+                    "another one%s." % (word, other.Label, plane.Label, such_as(job))
                 )
     plane.Fixture = word
     return word
@@ -563,6 +639,11 @@ def index_plane(job, degrees, axis="X"):
             return plane
     offset = FreeCAD.Placement(FreeCAD.Vector(), wanted)
     fixture = next_fixture(job)
+    if fixture is None:
+        raise Refusal(
+            "Every work offset, %s to %s, is in use in %s, and a new plane needs one of its own."
+            % (FIXTURES[0], FIXTURES[-1], job.Label)
+        )
     plane = PathWorkplane.createWorkplane(
         job,
         label=_unique_label(job.Document, "%s %s" % (job.Label, turn_label(turn, axis))),
