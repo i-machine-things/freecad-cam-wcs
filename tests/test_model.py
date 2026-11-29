@@ -850,6 +850,24 @@ def main():
         == ["Indexed B WCS (WCS, G54)", "Indexed B Right (Y+90°, G55)", "Indexed B Left (Y-90°, G56)"],
         str([model.plane_summary(job5, op) for op in job5.Operations.Group]),
     )
+    # a face pointing straight down, as for a part to be flipped, on a B axis with DWO: FreeCAD
+    # 26.3's solver for one rotary axis answers B0, leaving the table level, so the tool would
+    # cut down through the part; CAM WCS turns the table over
+    from Path.Base.Generator import rotation
+
+    flip = Placement(Vector(), Rotation(Vector(0, 1, 0), 180))
+    solver = Processor.PostProcessorFactory.get_post_processor(job5, "haas")
+    solver.reinitialize()
+    solver._machine = fourth(RotationStrategy.DWO, axis="B")
+    chain = rotation.build_kinematic_chain(solver._machine)
+    alone, _ = Processor.PostProcessor._solve_pose._cam_wcs_original(solver, flip, chain)
+    checked, _ = solver._solve_pose(flip, chain)
+    check(
+        "FreeCAD's solver alone leaves a face pointing down at B0; CAM WCS turns it over, B a half turn",
+        alone is not None and abs(alone["B"]) < 1e-6 and checked is not None and abs(abs(checked["B"]) - 180.0) < 1e-6,
+        "alone %s, checked %s" % (alone, checked),
+    )
+
     gb = post(job5, "haas", fourth(axis="B"))  # rotation strategy None: B0
     open(os.path.join(OUT, "indexed-b-haas.ngc"), "w").write(gb)
     moves = index_moves(gb, "B")

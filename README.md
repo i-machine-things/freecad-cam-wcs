@@ -24,7 +24,7 @@ definitions and post-processors. This is what changes:
 | Posting a job without a machine | Writes each operation in its own plane's frame, without the plane's Fixture. | Posts from the WCS, or refuses what that posting cannot write. |
 | Putting operations on a work plane | One at a time, in each operation's editor (Heights) or with Set Work Plane from Face. | Several at once on the Job editor's Workplan tab, which lists each operation's plane and work offset. |
 | A 4th-axis index with no rotation strategy declared, each work offset holding the rotary's position | Refused. | One line per index, `G0 G55 B0.000`, each face cut from its own zero. |
-| The index angle of a single rotary axis (DWO) | FreeCAD's solver can pick the half turn that faces the plane away from the tool. | Checked: the right angle is put in, or the post is refused. |
+| The index angle of a single rotary axis (DWO) | FreeCAD's solver can pick the half turn that faces the plane away from the tool. A face pointing straight down, as for flipping the part, posts as `B0.000`: the table stays level and the tool cuts down through the part. | Checked: the angle that turns the face up to the tool is put in (a half turn for that face), or the post is refused. |
 | A new work plane | Hidden when it is made. | Shown. |
 
 A job without a WCS is posted exactly as FreeCAD posts it.
