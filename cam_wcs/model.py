@@ -21,6 +21,10 @@ import FreeCAD
 
 PROPERTY = "WorkCoordinateSystem"
 PREVIOUS = "WorkCoordinateSystemPrevious"
+# the WCS before the last change, and whether that change moved operations: picking that
+# plane again undoes the change (follows)
+LAST_FROM = "WorkCoordinateSystemLastFrom"
+LAST_MOVED = "WorkCoordinateSystemLastMoved"
 Z = FreeCAD.Vector(0, 0, 1)
 TILT_TOLERANCE = 1e-6  # as FreeCAD's own test for a tilted work plane
 ORIGIN_TOLERANCE = 1e-4  # mm: plane origins closer than this are one origin
@@ -108,6 +112,26 @@ def ensure_properties(job):
             False,
             True,
         )
+    if not hasattr(job, LAST_FROM):
+        job.addProperty(
+            "App::PropertyString",
+            LAST_FROM,
+            "WCS",
+            "The work plane that was the WCS before the last change, so that picking it again undoes it",
+            0,
+            False,
+            True,
+        )
+    if not hasattr(job, LAST_MOVED):
+        job.addProperty(
+            "App::PropertyBool",
+            LAST_MOVED,
+            "WCS",
+            "Whether the last change of the WCS moved the operations on the plane it came from",
+            0,
+            False,
+            True,
+        )
 
 
 def set_wcs(job, plane):
@@ -144,14 +168,24 @@ def unused(job, plane):
     return True
 
 
+def follows(job, new):
+    """Whether making new job's WCS moves the operations on the current WCS to it. Picking
+    again the plane the last change came from undoes that change: they move back only if it
+    moved them. Otherwise they move to a plane not in use (unused), the setup moving to that
+    face, and to none."""
+    if new is not None and new.Name == getattr(job, LAST_FROM, ""):
+        return bool(getattr(job, LAST_MOVED, False))
+    return new is None or unused(job, new)
+
+
 def on_wcs_changed(job):
     """After job's WCS changed. The new WCS takes the previous one's work offset, the home
     position (B0): the job's own, normally, or the one the previous WCS named; the previous
-    WCS takes the new one's. To a plane not in use (unused), the operations on the previous
-    WCS go with it too, the setup moving to that face; to a plane in use, every operation
-    keeps its plane. Either way, making the previous plane the WCS again puts everything
-    back, so a wrong pick is put right by picking the right one. Operations with no work
-    plane go to the new WCS; to none, the previous WCS keeps its work offset."""
+    WCS takes the new one's. Whether the operations on the previous WCS go with it is
+    follows(): to a plane not in use they do, the setup moving to that face; to a plane in
+    use every operation keeps its plane; and making the previous plane the WCS again undoes
+    the change either way, so a wrong pick is put right by picking the right one. Operations
+    with no work plane go to the new WCS; to none, the previous WCS keeps its work offset."""
     import Path.Base.Util as PathUtil
 
     new = wcs_of(job)
@@ -160,7 +194,7 @@ def on_wcs_changed(job):
     if old_name == new_name:
         return
     old = job.Document.getObject(old_name) if old_name else None
-    follow = new is None or unused(job, new)
+    follow = follows(job, new)
     for item in getattr(getattr(job, "Operations", None), "Group", []) or []:
         op = PathUtil.baseOp(item)
         if not hasattr(op, "Workplane"):
@@ -175,6 +209,9 @@ def on_wcs_changed(job):
         if mine != theirs:
             new.Fixture, old.Fixture = theirs, mine
     setattr(job, PREVIOUS, new_name)
+    if hasattr(job, LAST_FROM) and hasattr(job, LAST_MOVED):  # a job saved before they were
+        setattr(job, LAST_FROM, old_name)
+        setattr(job, LAST_MOVED, follow)
 
 
 def adopt_wcs(op):

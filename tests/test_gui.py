@@ -285,6 +285,23 @@ def main():
         planes.combo.currentData() == front_plane.Name and planes.offset.currentText() == "G55",
         "%s / %s" % (planes.combo.currentText(), planes.offset.currentText()),
     )
+    import Path.Base.Util as PathUtil
+
+    unplaced = PathUtil.baseOp(tree.topLevelItem(2).data(planes.panel.DataObject, 0))
+    kept_plane = unplaced.Workplane
+    unplaced.Workplane = None
+    tree.clearSelection()
+    tree.setCurrentItem(tree.topLevelItem(2))
+    settle(5)
+    check(
+        "an operation on no plane shows none, and no work offset to edit",
+        planes.combo.currentIndex() == -1 and planes.offset.currentText() == "" and planes.plane() is None,
+        "%r / %r" % (planes.combo.currentText(), planes.offset.currentText()),
+    )
+    unplaced.Workplane = kept_plane
+    tree.clearSelection()
+    tree.setCurrentItem(tree.topLevelItem(1))
+    settle(5)
     planes.make.click()  # the wrong pick
     settle(20)
     check(

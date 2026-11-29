@@ -844,6 +844,24 @@ def main():
         model.wcs_of(job5) == wcs5 and state5() == before5,
         str(state5()),
     )
+    # a WCS with no operation on it: picking a plane in use moves nothing, so picking the WCS
+    # again must move nothing either, though the WCS is now a plane not in use
+    sw, msw = make_job(doc, part, "Swap")
+    model.wcs_from_selection(doc, [Sel(msw, [vertex_at(msw, AT + Vector(0, 0, 30))])], job=sw)
+    wa = model.wcs_of(sw)
+    wb = PathWorkplane.createWorkplane(sw, label="Swap B", placement=wa.Placement)
+    on_b = pocket(sw, msw, "Swap Pocket", face_at(msw, AT.z + 20, small=2500), ("5mm_Endmill", 1))
+    on_b.Workplane = wb
+    doc.recompute()
+    model.make_wcs(sw, wb)
+    kept = on_b.Workplane == wb
+    model.make_wcs(sw, wa)
+    check(
+        "a WCS with no operation of its own: picking a plane in use, then the WCS again, keeps "
+        "the operation on its plane",
+        kept and model.wcs_of(sw) == wa and on_b.Workplane == wb,
+        "after the pick %s, after picking back %s" % (kept, on_b.Workplane.Label),
+    )
     check(
         "the planes read as before",
         [model.plane_summary(job5, op) for op in job5.Operations.Group]

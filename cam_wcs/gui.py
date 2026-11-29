@@ -310,9 +310,13 @@ class WorkplanPlanes:
             selected = self.tree.selectedItems()
             item = selected[-1] if selected else None
         op = item.data(self.panel.DataObject, 0) if item is not None else None
-        plane = PathUtil.workplaneObjectForOp(op) if op is not None else None
+        if op is None:
+            return
+        plane = PathUtil.workplaneObjectForOp(op)
+        # an operation on no plane shows none, and no work offset: an edit cannot reach the
+        # plane shown before
         index = self.combo.findData(plane.Name) if plane is not None else -1
-        if index >= 0 and index != self.combo.currentIndex():
+        if index != self.combo.currentIndex():
             self.combo.setCurrentIndex(index)  # its work offset follows (show_offset)
 
     def show_offset(self, *_):
@@ -349,7 +353,7 @@ class WorkplanPlanes:
             return
         import Path.Base.Util as PathUtil
 
-        moves = model.unused(self.job, plane)
+        moves = model.follows(self.job, plane)
         on_old = [i for i in self.job.Operations.Group if getattr(PathUtil.baseOp(i), "Workplane", None) == old]
         try:
             model.make_wcs(self.job, plane)
