@@ -212,6 +212,35 @@ def cuts_of(text, label, labels):
     return pts
 
 
+def offsets_by_label(text, labels):
+    """[(label, the work offset its first feed move cuts under)], in the order posted."""
+    out, offset, label = [], "G54", None
+    names = {n.lower(): n for n in labels}
+    for raw in text.splitlines():
+        t = raw.strip()
+        if t.startswith("(") and t[1:-1].lower() in names:
+            label = names[t[1:-1].lower()]
+            continue
+        words = re.findall(r"([A-Za-z])\s*([-+]?\d*\.?\d+)", re.sub(r"\(.*?\)", "", t))
+        gs = [round(float(v), 1) for k, v in words if k.upper() == "G"]
+        for g in gs:
+            if 54.0 <= g <= 59.9:
+                offset = "G%g" % g
+        if label and gs and int(gs[0]) in FEEDS and any(k.upper() in "XYZ" for k, _ in words):
+            out.append((label, offset))
+            label = None
+    return out
+
+
+# what an index is in a post that writes its own words for a work offset or a move, on the
+# indexed jobs (G55 is the side pocket's plane): never the G-code line of the others
+INDEX_FORMS = {
+    "heidenhain": r"Q339=\+2 [^\n]*\n\d+ L A[-+]\d",  # preset 2, then an L block
+    "dynapath": r"(?m)^E02\nG0A-?\d",  # E02 is G55
+}
+INDEX_LINE = r"(?m)^G0 G55 A-?\d"  # the G-code posts: the work offset and the rotary on one line
+
+
 def bounds(pts):
     return tuple(round(f(p[i] for p in pts), 2) for i in range(3) for f in (min, max))
 
@@ -317,6 +346,33 @@ def main():
         summary(ref["op2_drill_only"]),
     )
 
+    # two operations in a row on one index plane, the output ordered by operation: FreeCAD
+    # writes the job's own G54 before each, so the second needs its index line again
+    from Machine.models.machine import RotationStrategy
+    from common import build_indexed, faces_facing, fourth_axis
+    from cam_wcs import model as wcs_model
+
+    job, mdl, _, top, side, holes = build_indexed(doc)
+    again = pocket(job, mdl, "Side Again", faces_facing(mdl, Vector(0, -1, 0))[1], top.ToolController)
+    wcs_model.set_plane([again], side.Workplane)
+    job.Operations.Group = [top, side, again, holes]
+    for tc in job.Tools.Group:
+        tc.HorizFeed, tc.VertFeed = 600.0, 300.0
+    doc.recompute()
+    labels = [o.Label for o in (top, side, again, holes)]
+    want = [(top.Label, "G54"), (side.Label, "G55"), (again.Label, "G55"), (holes.Label, "G56")]
+    for order in ("Fixture", "Operation"):
+        job.OrderOutputBy, job.SplitOutput = order, False
+        for name in ("linuxcnc", "haas"):
+            kind, text = run(job, name, "export2", fourth_axis(RotationStrategy.NONE))
+            got = offsets_by_label(text, labels) if kind == "ok" else text[:200]
+            check(
+                "ordered by %s, %s: each operation cuts under its plane's work offset, the second "
+                "on G55 too" % (order.lower(), name),
+                got == want,
+                got,
+            )
+
     broken = {}  # (post, flow): how FreeCAD's own post fails here, without a WCS
     noted = []
     for name in POSTS:
@@ -331,6 +387,16 @@ def main():
                 if kind == "ok":
                     with open(os.path.join(OUT, "%s.%s.%s.out" % (name, flow, key)), "w") as f:
                         f.write(text)
+                if kind == "ok" and flow == "export2" and key in ("indexed", "indexed_dwo"):
+                    form = INDEX_FORMS.get(name)
+                    if form:
+                        check(
+                            "%s: the index in the post's own words, no G-code work offset" % what,
+                            re.search(form, text) and not re.search(r"\bG5[4-9]\b", text),
+                            text[:300],
+                        )
+                    elif name in ("linuxcnc", "haas", "fanuc"):
+                        check("%s: the index on one line, G0 G55 A" % what, re.search(INDEX_LINE, text), text[:300])
                 if key == "plain":
                     with unhooked():
                         kind2, text2 = run(job, name, flow, machine)

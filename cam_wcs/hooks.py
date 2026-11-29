@@ -8,6 +8,7 @@ cannot be applied, posting a Job with a WCS is refused rather than posted wrong.
 """
 
 import importlib.abc
+import re
 import sys
 
 import FreeCAD
@@ -250,8 +251,8 @@ POST_NEEDS = {
         "_rotary_block_postables",
         "_operation_setup",
         "_make_postable",
-        "_format_angle",
         "_buildPostList",
+        "_convert_item_commands",
     ),
     "WrapperPost": ("_place_operations", "_refuse_tilted_operations"),
 }
@@ -292,6 +293,27 @@ def _tidy(path):
 
 
 ARCS = ("G2", "G3", "G02", "G03")
+# On an index's postable: its commands are written on one line where the post writes G-code
+INDEX_KEY = "cam_wcs_index"
+_FIXTURE_LINE = re.compile(r"G\d+(?:\.\d+)?(?:\s*P\d+)?")  # G55, G54.1 P3, Haas's G154 P3
+_RAPID_LINE = re.compile(r"(G0+)(?![\d.])\s*(.*)")
+
+
+def _word(command):
+    """A work offset command as its words, to compare: G55, G54.1 P3."""
+    return " ".join([command.Name.upper()] + ["%s%g" % (k, v) for k, v in command.Parameters.items()])
+
+
+def one_line(lines, space=" "):
+    """An index as the post wrote it, the work offset and then the move (G55, G0 B90.000), on
+    one line: G0 G55 B90.000. Lines in any other form (a Heidenhain preset cycle, a Dynapath E
+    code, numbered lines) are left as the post wrote them."""
+    if len(lines) < 2 or not _FIXTURE_LINE.fullmatch(lines[0].strip()):
+        return lines
+    rapid = _RAPID_LINE.fullmatch(lines[1].strip())
+    if rapid is None:
+        return lines
+    return [space.join(w for w in (rapid.group(1), lines[0].strip(), rapid.group(2)) if w)] + lines[2:]
 
 
 def _own(postables):
@@ -482,24 +504,25 @@ def _post(m):
         section and wherever the work offset changes, between the machine's Pre-Rotary Move,
         which clears the tool before the table turns, and its Post-Rotary Move, as FreeCAD
         wraps a rotary move; a plane's own Fixture line goes."""
-        zero = "%s%s" % (letter, processor._format_angle(0.0))
+        import Path
+
         setup = {m.Constants.DATA_OPERATION_SETUP: True}
         for _, items in sections:
             current = indexed = None
             out = []
             for item in items:
                 if item.item_type == "fixture" and item.path is not None and item.path.Commands:
-                    word = item.path.Commands[0]  # G55, or G54.1 with its P number
-                    current = " ".join(
-                        [word.Name.upper()] + ["%s%g" % (k, v) for k, v in word.Parameters.items()]
-                    )
+                    current = item.path.Commands[0]  # G55, or G54.1 with its P number
                     if item.data.get("work_plane_fixture"):
                         continue  # its word goes onto the index line
-                if item.item_type == "operation" and current is not None and current != indexed:
+                    # the job's own Fixture line is kept, and changes the work offset: ordered by
+                    # operation, G54 comes again before each one, so the next index is written
+                    indexed = None
+                if item.item_type == "operation" and current is not None and _word(current) != indexed:
                     out.extend(processor._operation_setup(processor._rotary_block_postables("PRE_ROTARY_MOVE")))
-                    out.append(processor._make_postable("Index", "G0 %s %s" % (current, zero), dict(setup)))
+                    out.extend(index_postables(processor, "Index", current, [Path.Command("G0", {letter: 0.0})], setup))
                     out.extend(processor._operation_setup(processor._rotary_block_postables("POST_ROTARY_MOVE")))
-                    indexed = current
+                    indexed = _word(current)
                 out.append(item)
             items[:] = out
 
@@ -511,10 +534,7 @@ def _post(m):
             out = []
             for item in items:
                 if item.item_type == "fixture" and item.path is not None and item.path.Commands:
-                    word = item.path.Commands[0]  # G55, or G54.1 with its P number
-                    current = " ".join(
-                        [word.Name.upper()] + ["%s%g" % (k, v) for k, v in word.Parameters.items()]
-                    )
+                    current = item.path.Commands[0]  # G55, or G54.1 with its P number
                 if item.item_type == "rotation" and item.data.get("pose_change") and item.path is not None:
                     # a plane's own Fixture, selected for this move (before Haas's G255, say),
                     # goes onto the index line instead of a line of its own
@@ -524,18 +544,32 @@ def _post(m):
                         if out[back].item_type == "fixture" and out[back].data.get("work_plane_fixture"):
                             del out[back]
                             break
-                    lines = []
-                    for command in item.path.Commands:
-                        words = " ".join(
-                            "%s%s" % (axis, processor._format_angle(angle))
-                            for axis, angle in command.Parameters.items()
-                        )
-                        lines.append(" ".join(word for word in ("G0", current, words) if word))
-                    line = processor._make_postable("Rotary positioning", "\n".join(lines), dict(item.data))
-                    out.append(line)
+                    out.extend(index_postables(processor, "Rotary positioning", current, item.path.Commands, item.data))
                     continue
                 out.append(item)
             items[:] = out
+
+    def index_postables(processor, label, fixture, moves, data):
+        """The index as commands, for the post to write in its own words: Heidenhain's preset
+        cycle and L block, Dynapath's E code, Haas's G154 P. A post that writes them as G-code
+        gets them on one line (convert_item). Before them, an empty text postable, which ends
+        FreeCAD's duplicate pass: it would take the rotary word off a move to where the rotary
+        already reads (A0 after A0), which under another work offset is another position."""
+        import Path
+
+        commands = [Path.Command(fixture.Name, dict(fixture.Parameters))] if fixture is not None else []
+        commands += [Path.Command(c.Name, dict(c.Parameters)) for c in moves]
+        data = dict(data, **{INDEX_KEY: True, "pose_change": True})  # wrapped here, not again
+        return [processor._make_postable(label, ""), processor._make_postable(label, commands, data)]
+
+    def convert_item(original):
+        def _convert_item_commands(self, item, gcode_lines):
+            start = len(gcode_lines)
+            original(self, item, gcode_lines)
+            if item.data.get(INDEX_KEY):
+                gcode_lines[start:] = one_line(gcode_lines[start:], self.values.get("COMMAND_SPACE", " "))
+
+        return _convert_item_commands
 
     def plane_fixture(original):
         def _plane_fixture_of(self, item):
@@ -656,6 +690,7 @@ def _post(m):
     replaced(WrapperPost, "_refuse_tilted_operations", legacy_refuse)
     replaced(WrapperPost, "_place_operations", legacy_place)
     replaced(PostProcessor, "_buildPostList", plain_build)
+    replaced(PostProcessor, "_convert_item_commands", convert_item)
     POST_STATE["ready"] = True
 
 
