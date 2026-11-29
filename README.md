@@ -5,7 +5,8 @@ Work coordinate systems for the FreeCAD 26.3 CAM workbench.
 Make one of a job's work planes its **WCS** (work coordinate system). Program zero goes to the
 WCS origin and the machine's Z to the WCS's +Z, while the part stays exactly where it is in your
 document. Op1 from the top, Op2 from the bottom and Op3 at an odd angle become three jobs on
-one model that never moves, each posted as plain 3-axis code from its own zero.
+one model that never moves, each posted as plain 3-axis code from its own zero. On a 4th axis,
+one job can machine several faces, each toolpath on its own plane.
 
 ![The CAM Simulator cutting Op1 from the top, Op2 from the bottom and Op3 on a 32 degree bevel, the part never moving](docs/images/simulator.gif)
 
@@ -21,6 +22,10 @@ definitions and post-processors. This is what changes:
 | An operation on a plane parallel to the table, with an origin of its own (a second vise) | Posted in the document's coordinates, under the plane's Fixture. | Posted from the plane's own origin, under its Fixture. |
 | The CAM Simulator | Cuts down the document's Z. | Shows each job as it sits on the machine. |
 | Posting a job without a machine | Writes each operation in its own plane's frame, without the plane's Fixture. | Posts from the WCS, or refuses what that posting cannot write. |
+| Putting operations on a work plane | One at a time, in each operation's editor (Heights) or with Set Work Plane from Face. | Several at once on the Job editor's Workplan tab, which lists each operation's plane and work offset. |
+| A 4th-axis index with no rotation strategy declared, each work offset holding the rotary's position | Refused. | One line per index, `G0 G55 B0.000`, each face cut from its own zero. |
+| The index angle of a single rotary axis (DWO) | FreeCAD's solver can pick the half turn that faces the plane away from the tool. A face pointing straight down, as for flipping the part, posts as `B0.000`: the table stays level and the tool cuts down through the part. | Checked: the angle that turns the face up to the tool is put in (a half turn for that face), or the post is refused. |
+| A new work plane | Hidden when it is made. | Shown. |
 
 A job without a WCS is posted exactly as FreeCAD posts it.
 
@@ -55,11 +60,18 @@ A job without a WCS is posted exactly as FreeCAD posts it.
   parallel to it, is 3-axis work and posts from **its own plane's origin**. On the WCS that is
   the WCS origin. Another parallel plane, such as a second vise, needs a **Fixture** of its own
   (G55, G56 and so on) and posts from its origin under that work offset.
-- A work plane tilted to the WCS needs rotary axes. On a rotary machine, FreeCAD 26.3's own
-  rotary positioning works from the WCS's zero, or, for a plane with a **Fixture** of its own,
-  from that plane's origin under that work offset, set with the rotaries at 0. For a 3-axis
-  machine, posting stops with a message naming the operation and what to change.
-- When you change a job's WCS, the operations that were on it move to the new one.
+- A work plane turned from the WCS (another face, on a 4th axis) is reached with the rotary,
+  posted as the machine definition says (see below). With no rotation strategy declared, the
+  plane needs a work offset of its own, which holds the rotary's position as well as the
+  plane's zero, both set at the machine, and the program never positions the rotary. With a
+  programmed rotary (DWO, TWP), FreeCAD 26.3's own rotary positioning works from the WCS's
+  zero, or, for a plane with a work offset of its own, from that plane's origin under that
+  work offset, set with the rotary at 0.
+- When you make another plane the WCS, it takes the old WCS's work offset, the home position
+  (B0), and the old WCS takes the new one's. If no operation is on that plane yet, the
+  operations on the old WCS move to it too: the setup moves to that face. If the plane is
+  already in use, every operation keeps its plane. Either way, making the old one the WCS
+  again puts everything back, so a wrong pick is easily put right.
 - A job without a WCS is posted exactly as FreeCAD posts it.
 
 ## The simulator
@@ -72,6 +84,138 @@ The GIF above keeps the camera on the part instead, to show that the part never 
 The simulator cuts straight down only, so it plays one index position at a time: the first
 one among the operations checked in its list. The Report view names the operations left out;
 uncheck operations to play another position.
+
+## Toolpaths on their own planes, and 4th-axis indexing (3+1)
+
+Each toolpath can be on its own plane, and each plane on its own work offset. The Job
+editor's **Workplan** tab shows every operation's plane, how it lies to the WCS and its work
+offset, and manages the planes:
+
+- **Plane** and **Set for Selected**: select operations in the list, pick a plane and put them
+  all on it at once. Selecting an operation puts its plane in the box, with its work offset.
+- **Work offset**: the picked plane's work offset. The WCS is the home position (B0), on the
+  job's own work offset (G54). Every other plane needs one of its own: the WCS's is refused,
+  and so is one already used by a plane with another zero.
+- **Make WCS**: make the picked plane the home position (B0), on the job's work offset; the
+  operations and work offsets go as the rules above say. If it was the wrong plane, pick the
+  old WCS (or one of its operations) and click Make WCS again.
+- **Add Index Plane**: a plane turned about the WCS by the angle you give, about X for an A
+  axis or about Y for a B axis; the choice follows the job's machine. About Y, 90 makes
+  *Right*, -90 *Left*, 180 *Bottom*; about X, 90 *Front*, -90 *Back*; any other angle *Y+30°*
+  and so on. It gets the next work offset the job does not use (G55, G56...) and follows the
+  WCS. Move its origin to wherever that face's zero is.
+
+A new work plane is shown when it is made, by these buttons and by CAM's own **Work Plane**
+button and **Set Work Plane from Face**: FreeCAD 26.3 makes them hidden.
+
+![The Workplan tab with the Plane column](docs/images/workplan.png)
+
+How the rotary is posted is set in the machine definition, by its **Rotation Strategy** in
+FreeCAD 26.3's **Machine Editor**:
+
+- **Not declared**: each work offset holds the rotary's position as well as the face's zero,
+  both set at the machine, so the program never positions the rotary and does no
+  center-of-rotation math. Every index is one line, the face's work offset with the rotary at
+  0, and each face's toolpath is written from that face's zero, in the machine's axes once the
+  rotary is there:
+
+  ```
+  G53 G0 Z0
+  G0 G55 B0.000
+  (SIDE POCKET)
+  G0 Z26.000
+  G0 X0.000 Y57.500
+  ```
+
+  The index line comes before the first operation, wherever the work offset changes and
+  after a tool change. The rotary's letter is the machine's rotary axis (**B** turning about
+  Y, or **A** about X), or, for a machine without one, the one the job's planes turn about. A
+  post with words of its own writes the index in them: Heidenhain's selects the preset
+  (`CYCL DEF 247`) and then moves the rotary (`L B+0.000 R0 FMAX`), Dynapath's selects `E02`
+  for G55.
+- **Dynamic work offset (DWO)**: the post programs the rotary's angle (`G0 G55 B-90.000`)
+  and the control moves the work offset's zero about its center of rotation; every work
+  offset is set with the rotary at 0. FreeCAD's Haas post writes `G255`/`G254` around each
+  index. A plane without a work offset of its own is cut from the WCS's zero.
+- **Tilted work plane (TWP)** (Fanuc G68.2, Haas G268) posts as FreeCAD writes it. **Post
+  transform** is refused, as FreeCAD refuses it.
+
+Before each index comes the machine's **Pre-Rotary Move**, which should clear the tool before
+the table turns: FreeCAD's Haas post writes `G53 G0 Z0`. After the index line comes the
+machine's **Post-Rotary Move**, if it has one: clamping the table's brake, say. FreeCAD wraps
+its own rotary moves the same way.
+
+With no strategy declared, a plane turned from the WCS without a work offset of its own is
+refused, and so is one the rotary cannot turn to face the tool: a face tilted about Y on an A
+axis, say. A machine definition without a rotary axis indexes about the axis of the job's
+first turned plane, so a plane turned about the other one is refused. With a programmed
+rotary, CAM WCS checks every index position the same way: FreeCAD 26.3's own solver for a
+single rotary axis can pick a half turn the wrong way, which would cut from inside the table,
+so CAM WCS puts the right angle in its place, or refuses to post.
+
+## Multi-axis workflow, step by step
+
+From the machine definition to the setup sheet at the machine, for a part machined on several
+faces. The examples are for a B axis; for an A axis read X for Y.
+
+1. **Define the machine, once.** In the Job editor's **Output** tab, **New Machine** opens
+   FreeCAD 26.3's Machine Editor (machines already made are edited from **Machines** on the
+   **Assets** page of the CAM preferences). Give it:
+   - a rotary axis **B**: Role **Table Rotary**, Rotation Axis **+Y**, and its Min and Max
+     Limits;
+   - a **Rotation Strategy**: **Not declared** when each work offset holds the rotary's
+     position (the program writes `G0 G55 B0`), **Dynamic work offset (DWO)** when the post is
+     to program the angle and the control applies its center of rotation;
+   - a **Pre-Rotary Move** that clears the tool before the table turns (`G53 G0 Z0`, or
+     `G28 G91 Z0` and `G90`), and a **Post-Rotary Move** for what follows the turn, if
+     anything (clamping the table's brake, say);
+   - its post-processor (Fanuc, Haas, ...).
+2. **One job per clamping.** The faces the rotary reaches in one clamping are one job. A
+   refixture (the part flipped, or set in an angle fixture) is a new job on the same model:
+   the part never moves. For the new job's stock, make an In-process Stock of the job before
+   and pick it in **Setup > Layout > Stock** with **Use existing solid**. In the **Output**
+   tab, pick the machine and the job's work offset (**Work Coordinate Systems**, G54).
+3. **Set the WCS: the home position, B0, on the job's work offset.** In **Setup > Layout >
+   Work Coordinate System (WCS)**, select a face of the part (and a vertex for the origin, an
+   edge for X, if you like) and click **New from Selection**, or pick a plane on the
+   **Workplan** tab and click **Make WCS**. Its origin is G54's zero, its +Z the spindle at B0.
+4. **Make a plane for each face.** On the **Workplan** tab, set **Index plane** to the angle
+   and **about Y (B)**, and click **Add Index Plane**. The new plane follows the WCS, is named
+   for its face (*Job Right*) and gets the next free work offset; the Plane column shows it as
+   *Job Right (Y+90°, G55)*. A plane made on a face with CAM's own **Work Plane** button works
+   too; give it a **Work offset**. Then move each plane's origin to
+   that face's zero: in the tree, under the job's **Workplanes**, double-click the plane to open
+   FreeCAD's attachment editor and change its offset. The plane's +Z must point out of the
+   face, toward the tool.
+5. **Add the operations.** Make them as usual; a new one starts on the plane of the one before
+   it, or on the WCS. On the **Workplan** tab, select operations, pick a plane and click **Set
+   for Selected**; the Plane column shows each one's plane, turn and work offset. Depths and
+   heights are measured along the plane's Z from its origin: a Final Depth of -4 is 4 below
+   that face's zero.
+6. **Check.** The CAM Simulator shows one index position at a time, the tool from above:
+   uncheck operations in its list to choose which. Posting stops, with a message naming the
+   plane, when another plane is on the WCS's work offset, when one work offset has two zeros,
+   when the rotary cannot turn a plane to face the tool, and, with no strategy declared, when
+   a turned plane has no work offset of its own.
+7. **Post.** With no rotation strategy declared, every index is one line after the
+   Pre-Rotary Move, before the first operation, wherever the work offset changes and after a
+   tool change:
+
+   ```
+   G53 G0 Z0
+   G0 G54 B0.000
+   (the top's operations, from G54's zero)
+   G53 G0 Z0
+   G0 G55 B0.000
+   (the right face's, from G55's zero)
+   ```
+
+   With DWO the line carries the angle instead (`G0 G55 B-90.000`).
+8. **Set up the machine.** G54 is B0 with the top's zero. For every other work offset, index
+   B until that face is up, probe the face's zero, and store X, Y, Z and B in that offset; the
+   Plane column's turn (*Y+90°*) tells which face, and the sign of B is the machine's. Running
+   the program, `G0 G55 B0` indexes to G55's B and cuts from its zero. With DWO, set every work
+   offset with the rotary at 0 instead, and have the control's center of rotation measured.
 
 ## Limits
 
@@ -108,8 +252,9 @@ The scripts:
 - `tests/run_post_tests.sh [FreeCADCmd]` runs every post-processor FreeCAD 26.3 ships, on jobs
   with and without a WCS: the current ones posted for a machine (`export2()`) and without one
   (`export()`), the legacy ones the one way they post, `export()`.
-- `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor row and the simulator.
-  FreeCAD's window opens on your screen; the test answers its own dialogs.
+- `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor's WCS row and Workplan
+  tab, and the simulator. FreeCAD's window opens on your screen; the test answers its own
+  dialogs.
 - `[SHOW=1] [INPROCESS_STOCK=dir] docs/make_screenshots.sh [FreeCAD]` remakes the pictures in
   `docs/images`. It needs ffmpeg, and the In-process Stock add-on, which carries each job's
   stock into the next:

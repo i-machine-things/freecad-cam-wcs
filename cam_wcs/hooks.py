@@ -8,6 +8,7 @@ cannot be applied, posting a Job with a WCS is refused rather than posted wrong.
 """
 
 import importlib.abc
+import re
 import sys
 
 import FreeCAD
@@ -142,6 +143,31 @@ def install():
         FreeCAD.addDocumentObserver(_OBSERVER)
 
 
+# --- work planes ---------------------------------------------------------------------------
+
+
+@hook("Path.Main.Workplane")
+def _workplanes(m):
+    """A new work plane is shown. In FreeCAD 26.3 a coordinate system's view starts hidden
+    (Part's own coordinate system command shows each one it makes), and CAM's
+    createWorkplane does not show it, so a plane made with CAM's Work Plane button, Set Work
+    Plane from Face or CAM WCS was not drawn at all. Shown, it draws what configureView
+    leaves: its axes and origin, the datum planes hidden. Planes in a document being opened
+    keep what was saved."""
+
+    def create(original):
+        def createWorkplane(job, *args, **kwargs):
+            plane = original(job, *args, **kwargs)
+            view = getattr(plane, "ViewObject", None)
+            if view is not None and not getattr(plane.Document, "Restoring", False):
+                view.Visibility = True
+            return plane
+
+        return createWorkplane
+
+    replaced(m, "createWorkplane", create)
+
+
 # --- operations ----------------------------------------------------------------------------
 
 
@@ -222,7 +248,11 @@ POST_NEEDS = {
         "_rotaries_move_between_operations",
         "_solve_pose",
         "_operations_to_post",
+        "_rotary_block_postables",
+        "_operation_setup",
+        "_make_postable",
         "_buildPostList",
+        "_convert_item_commands",
     ),
     "WrapperPost": ("_place_operations", "_refuse_tilted_operations"),
 }
@@ -263,6 +293,29 @@ def _tidy(path):
 
 
 ARCS = ("G2", "G3", "G02", "G03")
+# On an index's postable: its commands are written on one line where the post writes G-code
+INDEX_KEY = "cam_wcs_index"
+# On a plane's fixture selection whose index follows it
+INDEX_FIXTURE_KEY = "cam_wcs_index_fixture"
+_FIXTURE_LINE = re.compile(r"G\d+(?:\.\d+)?(?:\s*P\d+)?")  # G55, G54.1 P3, Haas's G154 P3
+_RAPID_LINE = re.compile(r"(G0+)(?![\d.])\s*(.*)")
+
+
+def _word(command):
+    """A work offset command as its words, to compare: G55, G54.1 P3."""
+    return " ".join([command.Name.upper()] + ["%s%g" % (k, v) for k, v in command.Parameters.items()])
+
+
+def one_line(lines, space=" "):
+    """An index as the post wrote it, the work offset and then the move (G55, G0 B90.000), on
+    one line: G0 G55 B90.000. Lines in any other form (a Heidenhain preset cycle, a Dynapath E
+    code, numbered lines) are left as the post wrote them."""
+    if len(lines) < 2 or not _FIXTURE_LINE.fullmatch(lines[0].strip()):
+        return lines
+    rapid = _RAPID_LINE.fullmatch(lines[1].strip())
+    if rapid is None:
+        return lines
+    return [space.join(w for w in (rapid.group(1), lines[0].strip(), rapid.group(2)) if w)] + lines[2:]
 
 
 def _own(postables):
@@ -350,31 +403,45 @@ def _post(m):
     def refused(job, source, refusal):
         return CAMValueError(str(refusal), job=job, operation=source)
 
-    def frame_all(job, wcs, postables, rotary, legacy=False, retract=True):
+    def frame_all(job, wcs, postables, mode="offsets", legacy=False, machine=None, retract=True, index=None):
         """Frame every operation item: post_frame's answer for each, refusals raised, one
-        Fixture word never used for two origins. Yields (item, shown, turn, fixture).
-        retract: the machine has a Pre-Rotary Move."""
+        work offset never used for two zeros. Yields (item, shown, turn, fixture).
+        retract: the machine has a Pre-Rotary Move. index: with "offsets", the rotary the
+        export indexes with (model.index_axis_of), the same for every operation."""
         _own(postables)
         try:
             _clearances(job, wcs, postables, retract)
         except model.Refusal as e:
             raise refused(job, None, e)
-        origins = {}
+        zeros = {}
         for _, items in postables:
             for item in items:
                 if item.item_type != "operation" or item.source is None:
                     continue
                 try:
-                    shown, turn, fixture = model.post_frame(job, wcs, item.source, rotary, legacy)
-                    own = model.own_origin(job, wcs, item.source)
+                    shown, turn, fixture = model.post_frame(job, wcs, item.source, mode, legacy, machine, index)
+                    own = model.own_offset(job, wcs, item.source)
                     if own is not None:
-                        word, origin, label = own
-                        first = origins.setdefault(word, (origin, label))
-                        if (first[0] - origin).Length > model.ORIGIN_TOLERANCE:
+                        word, (origin, axis), label = own
+                        if mode != "offsets":
+                            # a programmed rotary: the work offset is set with the rotary at 0,
+                            # so its zero is only its origin
+                            axis = model.Z
+                        home = model.home_offsets(job, wcs)
+                        if word in home and (
+                            origin.Length > model.ORIGIN_TOLERANCE or not axis.isEqual(model.Z, 1e-6)
+                        ):
                             raise model.Refusal(
-                                "Work planes %s and %s both name Fixture %s, but their origins differ: "
-                                "one work offset can only have one zero. Give each its own Fixture."
-                                % (first[1], label, word)
+                                "Work plane %s is on %s, a work offset of the WCS %s, the home "
+                                "position (B0). Give %s a work offset of its own%s."
+                                % (label, word, wcs.Label, label, model.such_as(job))
+                            )
+                        first = zeros.setdefault(word, (origin, axis, label))
+                        if (first[0] - origin).Length > model.ORIGIN_TOLERANCE or not first[1].isEqual(axis, 1e-6):
+                            raise model.Refusal(
+                                "Work planes %s and %s are both on work offset %s, but have different "
+                                "zeros: one work offset can only have one. Give each its own Fixture."
+                                % (first[2], label, word)
                             )
                 except model.Refusal as e:
                     raise refused(job, item.source, e)
@@ -386,11 +453,27 @@ def _post(m):
             wcs = model.wcs_of(job)
             if wcs is None:
                 return original(self, postables)
-            rotary = self._rotation_strategy() is not None
+            machine = getattr(self, "_machine", None)
+            strategy = self._rotation_strategy()
+            mode = model.index_mode(strategy)  # the machine definition's rotation strategy
             retract = bool((getattr(self, "values", {}).get("PRE_ROTARY_MOVE") or "").strip())
+            index = None
+            if mode == "offsets":
+                sources = [
+                    item.source
+                    for _, items in postables
+                    for item in items
+                    if item.item_type == "operation" and item.source is not None
+                ]
+                index = model.index_axis_of(job, machine, sources)
+                # the rotary is never programmed: each plane's work offset holds its position
+                # and its zero, set at the machine. So for this export FreeCAD poses nothing.
+                self._rotation_strategy = lambda: None
             framed = []
             try:
-                for item, shown, turn, fixture in frame_all(job, wcs, postables, rotary, retract=retract):
+                for item, shown, turn, fixture in frame_all(
+                    job, wcs, postables, mode, machine=machine, retract=retract, index=index
+                ):
                     if turn is not None:
                         item.path = PathUtil.applyPlacementToPath(turn, item.path)
                     item.path = _tidy(item.path)
@@ -405,11 +488,117 @@ def _post(m):
             finally:
                 for item, source in framed:
                     item.source = source
+                self.__dict__.pop("_rotation_strategy", None)
             for item, _ in framed:
                 item.data["placed"] = True  # a legacy-style getPathWithPlacement() adds nothing
+            if index is not None:
+                offset_lines(self, result, index[0])
+            elif strategy is not None and strategy.value == "dwo":
+                index_lines(self, result)
             return result
 
         return _expand_workplane_frames
+
+    def offset_lines(processor, sections, letter):
+        """Each index is one line: G0, the work offset, the rotary at 0 (G0 G55 B0.000). The
+        work offset holds the rotary's position and the plane's zero, set at the machine; the
+        program never positions the rotary. The line comes before the first operation of a
+        section, wherever the work offset changes and after a tool change, between the machine's Pre-Rotary Move,
+        which clears the tool before the table turns, and its Post-Rotary Move, as FreeCAD
+        wraps a rotary move. A plane's own Fixture selection moves to the index, the machine's
+        fixture blocks with it, and goes onto the line."""
+        import Path
+
+        setup = {m.Constants.DATA_OPERATION_SETUP: True}
+        for _, items in sections:
+            current = indexed = held = None
+            out = []
+            for item in items:
+                if item.item_type == "fixture" and item.path is not None and item.path.Commands:
+                    current = item.path.Commands[0]  # G55, or G54.1 with its P number
+                    if item.data.get("work_plane_fixture"):
+                        held = item  # it goes with the index
+                        continue
+                    # the job's own Fixture line is kept, and changes the work offset: ordered by
+                    # operation, G54 comes again before each one, so the next index is written
+                    indexed = None
+                if item.item_type == "tool_controller":
+                    # nor is the rotary assumed after a tool change (FreeCAD poses it again too):
+                    # a tool change macro may send it home
+                    indexed = None
+                if item.item_type == "operation" and current is not None and _word(current) != indexed:
+                    out.extend(processor._operation_setup(processor._rotary_block_postables("PRE_ROTARY_MOVE")))
+                    if held is not None:
+                        out.append(_with_index(held))
+                    move = [Path.Command("G0", {letter: 0.0})]
+                    out.extend(index_postables(processor, "Index", None if held else current, move, setup))
+                    out.extend(processor._operation_setup(processor._rotary_block_postables("POST_ROTARY_MOVE")))
+                    indexed, held = _word(current), None
+                elif item.item_type == "operation" and held is not None:
+                    out.append(held)  # no index after all: the selection where FreeCAD put it
+                    held = None
+                out.append(item)
+            items[:] = out
+
+    def index_lines(processor, sections):
+        """Each index move on one line, with the work offset it cuts under: G0 G55 B90.000.
+        A plane's own Fixture, selected for the move, moves to just before it (after Haas's
+        G255, say) and goes onto its line; it stays FreeCAD's fixture selection, so the
+        machine's fixture blocks still wrap it."""
+        for _, items in sections:
+            current = None
+            out = []
+            for item in items:
+                if item.item_type == "fixture" and item.path is not None and item.path.Commands:
+                    current = item.path.Commands[0]  # G55, or G54.1 with its P number
+                if item.item_type == "rotation" and item.data.get("pose_change") and item.path is not None:
+                    plane = None  # a plane's own Fixture, selected for this move
+                    for back in range(len(out) - 1, -1, -1):
+                        if out[back].item_type in ("operation", "tool_controller"):
+                            break
+                        if out[back].item_type == "fixture" and out[back].data.get("work_plane_fixture"):
+                            plane = _with_index(out.pop(back))
+                            break
+                    if plane is not None:
+                        out.append(plane)
+                    fixture = None if plane is not None else current  # else the line restates it
+                    out.extend(index_postables(processor, "Rotary positioning", fixture, item.path.Commands, item.data))
+                    continue
+                out.append(item)
+            items[:] = out
+
+    def index_postables(processor, label, fixture, moves, data):
+        """The index as commands, for the post to write in its own words: Heidenhain's preset
+        cycle and L block, Dynapath's E code, Haas's G154 P. A post that writes them as G-code
+        gets them on one line (convert_item). Before them, an empty text postable, which ends
+        FreeCAD's duplicate pass: it would take the rotary word off a move to where the rotary
+        already reads (A0 after A0), which under another work offset is another position."""
+        import Path
+
+        commands = [Path.Command(fixture.Name, dict(fixture.Parameters))] if fixture is not None else []
+        commands += [Path.Command(c.Name, dict(c.Parameters)) for c in moves]
+        data = dict(data, **{INDEX_KEY: True, "pose_change": True})  # wrapped here, not again
+        return [processor._make_postable(label, ""), processor._make_postable(label, commands, data)]
+
+    def _with_index(fixture_item):
+        """A plane's fixture selection whose index follows it: the two go on one line, if the
+        post writes nothing between them (no Post-Fixture block)."""
+        fixture_item.data[INDEX_FIXTURE_KEY] = True
+        return fixture_item
+
+    def convert_item(original):
+        def _convert_item_commands(self, item, gcode_lines):
+            start = len(gcode_lines)
+            original(self, item, gcode_lines)
+            if item.data.get(INDEX_FIXTURE_KEY):
+                self.__dict__[INDEX_FIXTURE_KEY] = (id(gcode_lines), start, len(gcode_lines))
+            elif item.data.get(INDEX_KEY):
+                fixture = self.__dict__.pop(INDEX_FIXTURE_KEY, None)
+                if fixture is not None and fixture[0] == id(gcode_lines) and fixture[2] == start:
+                    start = fixture[1]  # the plane's selection, just written: the same line
+                gcode_lines[start:] = one_line(gcode_lines[start:], self.values.get("COMMAND_SPACE", " "))
+
+        return _convert_item_commands
 
     def plane_fixture(original):
         def _plane_fixture_of(self, item):
@@ -435,6 +624,8 @@ def _post(m):
             wcs = model.wcs_of(job)
             if wcs is None:
                 return original(self, job)
+            if model.index_mode(self._rotation_strategy()) == "offsets":
+                return False  # the program never moves the rotary: the work offsets hold it
             from Path.Base.Generator import rotation
 
             chain = rotation.build_kinematic_chain(self._machine)
@@ -455,6 +646,17 @@ def _post(m):
 
         return _rotaries_move_between_operations
 
+    def solve_pose(original):
+        def _solve_pose(self, placement, chain, current=None):
+            positions, reason = original(self, placement, chain, current)
+            if model.wcs_of(getattr(self, "_job", None)) is None:
+                return positions, reason
+            if not model.is_parallel(placement):
+                positions, reason = model.checked_pose(chain, placement, positions, reason, current)
+            return positions, reason
+
+        return _solve_pose
+
     def legacy_refuse(original):
         def _refuse_tilted_operations(self):
             job = getattr(self, "_job", None)
@@ -463,7 +665,7 @@ def _post(m):
                 return original(self)
             for op in self._operations_to_post():
                 try:
-                    model.post_frame(job, wcs, op, rotary=False, legacy=True)
+                    model.post_frame(job, wcs, op, legacy=True)
                 except model.Refusal as e:
                     raise refused(job, op, e)
             return None
@@ -482,7 +684,7 @@ def _post(m):
             wcs = model.wcs_of(job)
             if wcs is None:
                 return original(postables)
-            for item, _, turn, _ in list(frame_all(job, wcs, postables, rotary=False, legacy=True)):
+            for item, _, turn, _ in list(frame_all(job, wcs, postables, legacy=True)):
                 if turn is not None:
                     item.path = PathUtil.applyPlacementToPath(turn, item.path)
                 item.path = _tidy(item.path)
@@ -501,7 +703,7 @@ def _post(m):
             # FreeCAD's posting of a job without a machine (the post-processor's export(), or a
             # post's own): it writes each operation's path as stored, in its plane's frame, and
             # selects no plane's work offset, as a legacy post-processor does
-            for item, _, turn, _ in list(frame_all(job, wcs, postables, rotary=False, legacy=model.NO_MACHINE)):
+            for item, _, turn, _ in list(frame_all(job, wcs, postables, legacy=model.NO_MACHINE)):
                 if turn is not None:
                     item.path = PathUtil.applyPlacementToPath(turn, item.path)
                 item.path = _tidy(item.path)
@@ -513,9 +715,11 @@ def _post(m):
     replaced(PostProcessor, "_expand_workplane_frames", expand)
     replaced(PostProcessor, "_plane_fixture_of", plane_fixture)
     replaced(PostProcessor, "_rotaries_move_between_operations", rotaries_move)
+    replaced(PostProcessor, "_solve_pose", solve_pose)
     replaced(WrapperPost, "_refuse_tilted_operations", legacy_refuse)
     replaced(WrapperPost, "_place_operations", legacy_place)
     replaced(PostProcessor, "_buildPostList", plain_build)
+    replaced(PostProcessor, "_convert_item_commands", convert_item)
     POST_STATE["ready"] = True
 
 

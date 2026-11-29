@@ -95,6 +95,7 @@ class JobEditorRow:
         from PySide import QtGui
 
         self.job = panel.obj
+        self.panel = panel
         form = panel.form
         anchor = form.modelAlignGroup
         layout = anchor.parentWidget().layout()
@@ -159,6 +160,7 @@ class JobEditorRow:
         except model.Refusal as e:
             self.status.setText(str(e))
             self.fill()
+        self.refresh_workplan()
 
     def make(self):
         try:
@@ -171,7 +173,266 @@ class JobEditorRow:
             return
         self.fill()
         self.status.setText(describe(self.job))
+        self.refresh_workplan()
         FreeCADGui.Selection.clearSelection()
+
+    def refresh_workplan(self):
+        planes = getattr(self.panel, "_camWcsPlanes", None)
+        if planes is not None:
+            planes.fill()
+            planes.fill_column()
+
+
+class WorkplanPlanes:
+    """On the Job editor's Workplan tab: a Plane column, and rows that put the selected
+    operations on a plane all at once, give a plane its work offset or make it the WCS, and
+    make index planes turned about the WCS's X or Y for a 4th axis."""
+
+    def __init__(self, panel):
+        from PySide import QtGui
+
+        self.panel = panel
+        self.job = panel.obj
+        self.tree = panel.form.operationsList
+        self.column = self.tree.columnCount()
+        self.tree.setColumnCount(self.column + 1)
+        self.tree.headerItem().setText(self.column, "Plane")
+        self.tree.header().moveSection(self.column, 2)  # shown next to the operation's name
+        self.tree.setSelectionMode(QtGui.QAbstractItemView.ExtendedSelection)
+
+        self.row = QtGui.QWidget()
+        self.row.setObjectName("camWcsPlanes")
+        grid = QtGui.QGridLayout(self.row)
+        grid.setContentsMargins(0, 0, 0, 0)
+        self.combo = QtGui.QComboBox()
+        self.combo.setObjectName("camWcsPlaneFor")
+        self.apply = QtGui.QPushButton("Set for Selected")
+        self.apply.setObjectName("camWcsSetPlane")
+        self.apply.setToolTip("Put the operations selected above on this plane.")
+        self.offset = QtGui.QComboBox()
+        self.offset.setObjectName("camWcsOffset")
+        self.offset.setEditable(True)
+        self.offset.addItems(model.FIXTURES[:16])
+        self.make = QtGui.QPushButton("Make WCS")
+        self.make.setObjectName("camWcsMakeWcs")
+        self.make.setToolTip(
+            "Make this plane the job's WCS: its home position (B0), on the job's work offset\n"
+            "(G54). Index planes turn from it."
+        )
+        self.angle = QtGui.QDoubleSpinBox()
+        self.angle.setObjectName("camWcsTurn")
+        self.angle.setRange(-360.0, 360.0)
+        self.angle.setDecimals(3)
+        self.angle.setSuffix("°")
+        self.angle.setValue(90.0)
+        self.axis = QtGui.QComboBox()
+        self.axis.setObjectName("camWcsTurnAxis")
+        self.axis.addItem("about X (A)", "X")
+        self.axis.addItem("about Y (B)", "Y")
+        self.axis.setCurrentIndex(self.axis.findData(model.index_axis(self.job)))
+        self.add = QtGui.QPushButton("Add Index Plane")
+        self.add.setObjectName("camWcsAddPlane")
+        self.status = QtGui.QLabel()
+        self.status.setObjectName("camWcsPlaneStatus")
+        self.status.setWordWrap(True)
+        grid.addWidget(QtGui.QLabel("Plane"), 0, 0)
+        grid.addWidget(self.combo, 0, 1, 1, 2)
+        grid.addWidget(self.apply, 0, 3)
+        grid.addWidget(QtGui.QLabel("Work offset"), 1, 0)
+        grid.addWidget(self.offset, 1, 1, 1, 2)
+        grid.addWidget(self.make, 1, 3)
+        grid.addWidget(QtGui.QLabel("Index plane"), 2, 0)
+        grid.addWidget(self.angle, 2, 1)
+        grid.addWidget(self.axis, 2, 2)
+        grid.addWidget(self.add, 2, 3)
+        grid.addWidget(self.status, 3, 0, 1, 4)
+        grid.setColumnStretch(1, 1)
+        panel.form.tabWorkplan.layout().addWidget(self.row)
+
+        self.fill()
+        self.fill_column()
+        self.show_offset()
+        self.explain()
+        tabs = getattr(panel.form, "currentChanged", None)
+        if tabs is not None:
+            tabs.connect(self.explain)  # the machine may have changed on the Output tab
+        self.apply.clicked.connect(self.set_selected)
+        self.add.clicked.connect(self.add_index_plane)
+        self.combo.currentIndexChanged.connect(self.show_offset)
+        self.offset.textActivated.connect(self.offset_picked)
+        self.make.clicked.connect(self.make_wcs)
+        self.tree.itemSelectionChanged.connect(self.follow_selection)
+        self.tree.currentItemChanged.connect(self.follow_selection)
+        panel._camWcsPlanes = self
+
+    TIPS = {
+        "offsets": (
+            "The plane's work offset. With no rotation strategy declared in the machine\n"
+            "definition, it holds the rotary's position as well as the face's zero, both set at\n"
+            "the machine with that face indexed up: every index is one line, G0 G55 B0. The WCS\n"
+            "is the home position (B0), on the job's work offset (G54); every other plane needs\n"
+            "one of its own.",
+            "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
+            "origin and a work offset of its own, the next the job does not use. Move its origin\n"
+            "to that face's zero. At the machine, index until the face is up and set its zero and\n"
+            "the rotary's position in that work offset.",
+        ),
+        "programmed": (
+            "The plane's work offset, set on the machine with the rotary at 0 (B0): the program\n"
+            "positions the rotary, and the control moves the zero about its center of rotation\n"
+            "(DWO). A turned plane without one of its own is cut from the WCS's zero. The WCS is\n"
+            "on the job's work offset (G54).",
+            "A plane turned this far about the WCS's X (an A axis) or Y (a B axis), with the WCS\n"
+            "origin and a work offset of its own, the next the job does not use. Move its origin\n"
+            "to where that work offset is set on the machine, with the rotary at 0 (B0).",
+        ),
+    }
+
+    def explain(self, *_):
+        """The setup the tooltips describe follows the machine's rotation strategy: with none
+        declared, each work offset holds its face's rotary position and zero; with one, every
+        work offset is set with the rotary at 0."""
+        offset, add = self.TIPS[model.job_index_mode(self.job)]
+        self.offset.setToolTip(offset)
+        self.add.setToolTip(add)
+
+    def plane(self):
+        name = self.combo.currentData()
+        return self.job.Document.getObject(name) if name else None
+
+    def follow_selection(self, *_):
+        """The plane of the operation picked in the list goes in the Plane box, with its work
+        offset, for Set for Selected, Work offset and Make WCS to start from."""
+        import Path.Base.Util as PathUtil
+
+        item = self.tree.currentItem()
+        if item is None or not item.isSelected():
+            selected = self.tree.selectedItems()
+            item = selected[-1] if selected else None
+        op = item.data(self.panel.DataObject, 0) if item is not None else None
+        if op is None:
+            return
+        plane = PathUtil.workplaneObjectForOp(op)
+        # an operation on no plane shows none, and no work offset: an edit cannot reach the
+        # plane shown before
+        index = self.combo.findData(plane.Name) if plane is not None else -1
+        if index != self.combo.currentIndex():
+            self.combo.setCurrentIndex(index)  # its work offset follows (show_offset)
+
+    def show_offset(self, *_):
+        """The work offset of the plane picked above: the WCS's is the job's unless it names one."""
+        plane = self.plane()
+        word = ""
+        if plane is not None:
+            word = model.wcs_offset(self.job) if plane == model.wcs_of(self.job) else model.normal_word(getattr(plane, "Fixture", ""))
+        self.offset.blockSignals(True)
+        self.offset.setEditText(word)
+        self.offset.blockSignals(False)
+
+    def offset_picked(self, text):
+        plane = self.plane()
+        if plane is None:
+            return
+        try:
+            word = model.set_offset(self.job, plane, text)
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            self.show_offset()
+            return
+        self.fill_column()
+        self.show_offset()
+        self.status.setText("%s is on work offset %s." % (plane.Label, word or model.wcs_offset(self.job)))
+
+    def make_wcs(self):
+        plane = self.plane()
+        if plane is None:
+            return
+        old = model.wcs_of(self.job)
+        if plane == old:
+            self.status.setText("%s is the WCS already." % plane.Label)
+            return
+        import Path.Base.Util as PathUtil
+
+        moves = model.follows(self.job, plane)
+        on_old = [i for i in self.job.Operations.Group if getattr(PathUtil.baseOp(i), "Workplane", None) == old]
+        try:
+            model.make_wcs(self.job, plane)
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            return
+        self.job.Document.recompute()
+        self.fill(select=plane)
+        self.fill_column()
+        self.show_offset()
+        row = getattr(self.panel, "_camWcsRow", None)
+        if row is not None:
+            row.fill()
+            row.status.setText(describe(self.job))
+        done = "%s is the WCS: the home position (B0), on work offset %s." % (plane.Label, model.wcs_offset(self.job))
+        if old is not None and moves:
+            if on_old:
+                done += " The %d operation%s on %s moved to it." % (len(on_old), "" if len(on_old) == 1 else "s", old.Label)
+        elif old is not None:
+            word = model.normal_word(getattr(old, "Fixture", ""))
+            done += " Every operation kept its plane%s. Make %s the WCS again to undo." % (
+                ", and %s took work offset %s" % (old.Label, word) if word else "",
+                old.Label,
+            )
+        self.status.setText(done)
+
+    def fill(self, select=None):
+        wcs = model.wcs_of(self.job)
+        current = select.Name if select is not None else self.combo.currentData()
+        self.combo.clear()
+        for plane in model.workplanes_of(self.job):
+            label = "%s (WCS)" % plane.Label if plane == wcs else plane.Label
+            self.combo.addItem(label, plane.Name)
+        index = self.combo.findData(current) if current else -1
+        if index < 0 and wcs is not None:
+            index = self.combo.findData(wcs.Name)
+        self.combo.setCurrentIndex(max(index, 0))
+
+    def fill_column(self):
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            op = item.data(self.panel.DataObject, 0)
+            if op is not None:
+                item.setText(self.column, model.plane_summary(self.job, op))
+        self.tree.resizeColumnToContents(self.column)
+        self.tree.blockSignals(False)
+
+    def set_selected(self):
+        ops = [item.data(self.panel.DataObject, 0) for item in self.tree.selectedItems()]
+        name = self.combo.currentData()
+        plane = self.job.Document.getObject(name) if name else None
+        if not ops or plane is None:
+            self.status.setText("Select operations in the list, and a plane.")
+            return
+        changed = model.set_plane(ops, plane)
+        self.job.Document.recompute()
+        self.fill_column()
+        self.status.setText(
+            "%d operation%s put on %s." % (len(changed), "" if len(changed) == 1 else "s", plane.Label)
+        )
+
+    def add_index_plane(self):
+        try:
+            before = set(p.Name for p in model.workplanes_of(self.job))
+            plane = model.index_plane(self.job, self.angle.value(), self.axis.currentData())
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            return
+        self.fill(select=plane)
+        self.show_offset()
+        row = getattr(self.panel, "_camWcsRow", None)
+        if row is not None:
+            row.fill()
+        made = plane.Name not in before
+        offset = (getattr(plane, "Fixture", "") or "").strip()
+        self.status.setText(
+            "%s %s%s." % (plane.Label, "made" if made else "is already there", ", on work offset %s" % offset if offset else "")
+        )
 
 
 @hooks.hook("Path.Main.Gui.Job")
@@ -179,14 +440,25 @@ def _job_editor(m):
     def setup(original):
         def setupUi(self, activate):
             original(self, activate)
-            try:
-                JobEditorRow(self)
-            except Exception as e:
-                FreeCAD.Console.PrintError("CAM WCS: no WCS row in the Job editor: %s\n" % e)
+            for add in (JobEditorRow, WorkplanPlanes):
+                try:
+                    add(self)
+                except Exception as e:
+                    FreeCAD.Console.PrintError("CAM WCS: no %s in the Job editor: %s\n" % (add.__name__, e))
 
         return setupUi
 
+    def fields(original):
+        def setFields(self):
+            original(self)
+            planes = getattr(self, "_camWcsPlanes", None)
+            if planes is not None:
+                planes.fill_column()  # the list was rebuilt
+
+        return setFields
+
     hooks.replaced(m.TaskPanel, "setupUi", setup)
+    hooks.replaced(m.TaskPanel, "setFields", fields)
 
 
 # --- the CAM Simulator ---------------------------------------------------------------------

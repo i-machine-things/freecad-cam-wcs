@@ -3,17 +3,21 @@
 What CAM WCS does today is in the [README](README.md). These are the next steps, most
 wanted first.
 
-## Assign toolpaths to planes
+## Done
 
-Every operation already has FreeCAD's own **Work Plane** field: it is the operation's tool
-plane. CAM WCS reads it, but it can only be set one operation at a time, in that
-operation's editor. A job with several setups wants its toolpaths' planes changed
-together, and each toolpath's plane shown beside it.
+- **Assign toolpaths to planes.** The Job editor's Workplan tab shows each
+  operation's plane and work offset, puts several operations on a plane at once, sets a
+  plane's work offset, makes a plane the WCS (B0, on the job's G54), and makes index planes
+  turned about the WCS's X (A axis) or Y (B axis), each on a work offset of its own. The
+  machine's rotation strategy decides the index: not declared, the work offset holds the
+  rotary's position (`G0 G55 B0.000`); DWO, the post programs it (`G0 G55 B-90.000`).
 
-- Pick several operations (in the tree, or on the Job editor's Workplan tab) and set their
-  work plane in one step: the job's WCS, or any of its work planes.
-- Show each operation's work plane beside it on the Workplan tab, with the ones on the WCS
-  marked, so a job's setups can be read at a glance.
+## Simulate an indexed job in one run
+
+FreeCAD's CAM Simulator cuts one way only, so an indexed job is shown one index position at a
+time, each from the job's stock. Carry each position's result into the next (the In-process
+Stock add-on can compute it) and play them one after the other, the stock turning between
+them.
 
 ## Show the WCS on the part
 
@@ -27,6 +31,10 @@ Today a job set up wrong (an operation tilted to the WCS on a 3-axis machine, a 
 vise's plane with no Fixture) is refused when it is posted. Report the same in CAM's
 Sanity Check, and offer the next free Fixture where one is missing.
 
+## Planes from the tree
+
+Set the plane of operations selected in the model tree too, not only on the Workplan tab.
+
 ## The older CAM Simulator
 
 FreeCAD's legacy simulator (CAM > Simulator, cutting in the document's 3D view) still cuts
@@ -37,4 +45,8 @@ a WCS as it sits on the machine there too, or say that it can't.
 
 FreeCAD's own CAM roadmap lists "Set Work Origin" and a "Multi-Setup Workflow" as missing.
 Once FreeCAD 26.3 is released, propose this to FreeCAD itself, where it would not need
-hooks into CAM's internals.
+hooks into CAM's internals. FreeCAD 26.3's solver for a single rotary axis accepts a half turn
+as the same position (see the README); that is worth a FreeCAD issue of its own. So is the
+hidden work plane: CAM's createWorkplane never shows the coordinate system it makes, whose
+view starts hidden (Part's own coordinate system command shows it), so every new work plane
+is hidden until the user finds it in the tree.

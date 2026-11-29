@@ -79,7 +79,7 @@ def main():
     settle(10)
     part = add_part(doc)
     op2, clone, wcs, pocket, _ = build_op2(doc, part)
-    PathWorkplane.createWorkplane(
+    other = PathWorkplane.createWorkplane(
         op2,
         label="Other",
         placement=FreeCAD.Placement(wcs.Placement.Base + FreeCAD.Vector(5, 5, 0), wcs.Placement.Rotation),
@@ -87,6 +87,14 @@ def main():
     doc.recompute()
     FreeCADGui.SendMsgToActiveView("ViewFit")
     settle(20)
+    shown = {f.Role: f.ViewObject.Visibility for f in other.OriginFeatures}
+    check(
+        "a new work plane (CAM's own) is shown: its axes and origin, not its datum planes",
+        other.ViewObject.Visibility
+        and all(shown[r] for r in ("X_Axis", "Y_Axis", "Z_Axis", "Origin"))
+        and not any(shown[r] for r in ("XY_Plane", "XZ_Plane", "YZ_Plane")),
+        "%s %s" % (other.ViewObject.Visibility, shown),
+    )
 
     # the button, after CAM's Work Plane
     found = False
@@ -134,6 +142,7 @@ def main():
         new is not None and new != wcs and (new.Placement.Base - far_corner).Length < 1e-6 and pocket.Workplane == new,
         "%s %s" % (new.Label if new else None, new.Placement if new else ""),
     )
+    check("and shows it", new is not None and new.ViewObject.Visibility)
     new_name = new.Name if new else ""
     panel.reject()
     settle(20)
@@ -209,6 +218,192 @@ def main():
         names == [["tilted", "tilted, X turned"], ["level"]] and groups[0][0].isSame(tilt, 1e-9),
         str(names),
     )
+    FreeCADGui.Control.closeDialog()
+    settle(10)
+
+    # 3.5D: the Workplan's plane column and row, and the simulator one index position at a time
+    from common import build_indexed
+
+    job4, _, wcs4, top4, front4, back4 = build_indexed(doc)
+    FreeCADGui.ActiveDocument.setEdit(job4)
+    settle(30)
+    panel = job4.ViewObject.Proxy.taskPanel
+    planes = getattr(panel, "_camWcsPlanes", None)
+    check("the Workplan has the Plane column and row", planes is not None)
+    for tabs in panel.form.findChildren(QtGui.QTabWidget) + (
+        [panel.form] if isinstance(panel.form, QtGui.QTabWidget) else []
+    ):
+        for i in range(tabs.count()):
+            if tabs.widget(i).objectName() == "tabWorkplan":
+                tabs.setCurrentIndex(i)
+    settle(10)
+    tree = planes.tree
+    column = [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
+    check(
+        "it lists each operation's plane",
+        column == ["Indexed WCS (WCS, G54)", "Indexed Front (X+90°, G55)", "Indexed Back (X-90°, G56)"],
+        str(column),
+    )
+    shot(panel.form, "workplan.png")
+    check(
+        "with no rotation strategy, the tooltips say each work offset holds its face's rotary position",
+        "holds the rotary's position" in planes.offset.toolTip() and "rotary's position" in planes.add.toolTip(),
+        planes.offset.toolTip(),
+    )
+    from cam_wcs import model as wcs_model
+
+    saved_mode = wcs_model.job_index_mode
+    wcs_model.job_index_mode = lambda job: "programmed"
+    try:
+        panel.form.setCurrentIndex(0)  # the Workplan shown again: the machine may have changed
+        for tabs in [panel.form]:
+            for i in range(tabs.count()):
+                if tabs.widget(i).objectName() == "tabWorkplan":
+                    tabs.setCurrentIndex(i)
+        settle(5)
+        programmed = planes.offset.toolTip(), planes.add.toolTip()
+    finally:
+        wcs_model.job_index_mode = saved_mode
+        planes.explain()
+    check(
+        "with a programmed rotary, they say every work offset is set with the rotary at 0",
+        "with the rotary at 0" in programmed[0] and "with the rotary at 0" in programmed[1],
+        programmed[0],
+    )
+    back_plane = back4.Workplane
+    front_plane = front4.Workplane
+
+    def listed():
+        return [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
+
+    first = listed()
+    tree.clearSelection()
+    tree.setCurrentItem(tree.topLevelItem(1))
+    settle(5)
+    check(
+        "selecting an operation puts its plane and work offset in the boxes below",
+        planes.combo.currentData() == front_plane.Name and planes.offset.currentText() == "G55",
+        "%s / %s" % (planes.combo.currentText(), planes.offset.currentText()),
+    )
+    import Path.Base.Util as PathUtil
+
+    unplaced = PathUtil.baseOp(tree.topLevelItem(2).data(planes.panel.DataObject, 0))
+    kept_plane = unplaced.Workplane
+    unplaced.Workplane = None
+    tree.clearSelection()
+    tree.setCurrentItem(tree.topLevelItem(2))
+    settle(5)
+    check(
+        "an operation on no plane shows none, and no work offset to edit",
+        planes.combo.currentIndex() == -1 and planes.offset.currentText() == "" and planes.plane() is None,
+        "%r / %r" % (planes.combo.currentText(), planes.offset.currentText()),
+    )
+    unplaced.Workplane = kept_plane
+    tree.clearSelection()
+    tree.setCurrentItem(tree.topLevelItem(1))
+    settle(5)
+    planes.make.click()  # the wrong pick
+    settle(20)
+    check(
+        "Make WCS on a plane in use: each operation keeps its plane, the old WCS takes its work offset",
+        model.wcs_of(job4) == front_plane
+        and (top4.Workplane, front4.Workplane, back4.Workplane) == (wcs4, front_plane, back_plane)
+        and (wcs4.Fixture, front_plane.Fixture) == ("G55", "")
+        and "Make Indexed WCS the WCS again" in planes.status.text(),
+        planes.status.text(),
+    )
+    tree.setCurrentItem(tree.topLevelItem(0))  # an operation on the old WCS
+    settle(5)
+    planes.make.click()
+    settle(20)
+    check(
+        "picking an operation on the old WCS and Make WCS puts it all back",
+        model.wcs_of(job4) == wcs4 and listed() == first,
+        str(listed()),
+    )
+    tree.clearSelection()
+    tree.topLevelItem(0).setSelected(True)
+    tree.topLevelItem(1).setSelected(True)
+    planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
+    planes.apply.click()
+    settle(20)
+    column = [tree.topLevelItem(i).text(planes.column) for i in range(tree.topLevelItemCount())]
+    check(
+        "Set for Selected puts the two selected on that plane",
+        top4.Workplane == back_plane and front4.Workplane == back_plane and column[0] == column[2],
+        planes.status.text(),
+    )
+    check("the index axis is X for a job without a B axis", planes.axis.currentData() == "X")
+    planes.angle.setValue(45)
+    planes.add.click()
+    settle(20)
+    check(
+        "Add Index Plane makes one turned 45 degrees, on the next work offset",
+        planes.combo.currentText() == "Indexed X+45°" and "G57" in planes.status.text(),
+        planes.status.text(),
+    )
+    added = doc.getObject(planes.combo.currentData() or "")
+    check("and shows it", added is not None and added.ViewObject.Visibility, added.Label if added else "none")
+    planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
+    settle(5)
+    check("the work offset shows the plane's", planes.offset.currentText() == "G56", planes.offset.currentText())
+    planes.offset_picked("G54")
+    check(
+        "G54, the WCS's (B0), is refused for it",
+        back_plane.Fixture == "G56" and "home position" in planes.status.text(),
+        planes.status.text(),
+    )
+    planes.offset_picked("G58")
+    check("a free one is set", back_plane.Fixture == "G58" and planes.offset.currentText() == "G58", planes.status.text())
+    planes.combo.setCurrentIndex(planes.combo.findData(front_plane.Name))
+    planes.make.click()
+    settle(20)
+    check(
+        "Make WCS makes that plane the home position on the job's work offset",
+        model.wcs_of(job4) == front_plane and front_plane.Fixture == "" and planes.offset.currentText() == "G54",
+        planes.status.text(),
+    )
+    shot(panel.form, "workplan-offsets.png")
+    panel.reject()
+    settle(20)
+    check(
+        "Cancel puts it all back",
+        top4.Workplane == wcs4
+        and front4.Workplane.Label == "Indexed Front"
+        and not doc.getObjectsByLabel("Indexed X+45°")
+        and back_plane.Fixture == "G56"
+        and front_plane.Fixture == "G55"
+        and model.wcs_of(job4) == wcs4,
+    )
+
+    frames = []
+
+    def frame_of(shape, placement):
+        frames.append(FreeCAD.Placement(placement))
+        return original(shape, placement)
+
+    model.moved = frame_of
+    FreeCADGui.runCommand("CAM_SimulatorGL")
+    settle(20)
+    jobs = mw.findChild(QtGui.QComboBox, "comboJobs")
+    jobs.setCurrentIndex(jobs.findText("Indexed"))
+    settle(10)
+    listed = mw.findChild(QtGui.QListWidget, "listOperations")
+    for i in range(listed.count()):
+        item = listed.item(i)
+        item.setCheckState(QtCore.Qt.Checked if item.text() == "Side Pocket" else QtCore.Qt.Unchecked)
+    settle(5)
+    mw.findChild(QtGui.QToolButton, "toolButtonPlay").click()
+    for _ in range(20):
+        settle(4)
+    model.moved = original
+    turned = wcs4.Placement.multiply(FreeCAD.Placement(FreeCAD.Vector(), FreeCAD.Rotation(FreeCAD.Vector(1, 0, 0), 90)))
+    check(
+        "the simulator cuts the front pocket with the front turned up",
+        bool(frames) and frames[0].isSame(turned.inverse(), 1e-6),
+        str(frames[:1]),
+    )
+    shot(mw, "simulator-indexed.png")
     FreeCADGui.Control.closeDialog()
     settle(10)
 
