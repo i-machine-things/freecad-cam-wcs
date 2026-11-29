@@ -270,6 +270,32 @@ def main():
     pocket1 = pocket(op1, m1, "Op1 Pocket", face_at(m1, AT.z + 20, small=2500), ("5mm_Endmill", 1))
     doc.recompute()
     check("a job without a WCS posts exactly as FreeCAD does", post(op1) == unhooked_post(op1))
+
+    # another add-on that hooks CAM's modules with the same kind of import finder, without
+    # this guard: the two must not ask each other for a module for ever
+    import importlib.abc
+
+    class Foreign(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname != "Path.Post.Processor":
+                return None
+            for finder in sys.meta_path:
+                if isinstance(finder, Foreign) or getattr(finder, "find_spec", None) is None:
+                    continue
+                spec = finder.find_spec(fullname, path, target)
+                if spec is not None:
+                    return spec
+            return None
+
+    foreign = Foreign()
+    sys.meta_path.insert(0, foreign)
+    try:
+        found = foreign.find_spec("Path.Post.Processor", sys.modules["Path.Post"].__path__) is not None
+    except RecursionError:
+        found = False
+    finally:
+        sys.meta_path.remove(foreign)
+    check("another add-on's import finder of the same kind does not loop with CAM WCS's", found)
     check(
         "and so it does without a machine (FreeCAD's older posting)",
         post_plain(op1) == unhooked_post(op1, post_plain),
