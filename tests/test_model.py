@@ -322,10 +322,10 @@ def main():
     message = refusal(op2) or ""
     check("a parallel plane sharing the WCS's work offset is refused", "of its own" in message, message[:160])
     wcs2.Fixture = "G54.1 P1"
-    vise.Fixture = "g54.1  p1"
+    vise.Fixture = "g54.1  p01"
     message = refusal(op2) or ""
     check(
-        "work offsets are compared as the control reads them: g54.1  p1 is the WCS's G54.1 P1",
+        "work offsets are compared as the control reads them: g54.1  p01 is the WCS's G54.1 P1",
         "of its own" in message and "G54.1 P1" in message,
         message[:200],
     )

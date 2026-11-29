@@ -15,6 +15,7 @@ A Job without a WCS is posted exactly as FreeCAD posts it.
 """
 
 import math
+import re
 
 import FreeCAD
 
@@ -182,9 +183,10 @@ def tool_axis_in_wcs(obj, tool_axis):
 
 
 def normal_word(word):
-    """A work offset as written: upper case, one space before a P number ("G54.1 P3")."""
+    """A work offset as the control reads it: upper case, one space before a P number, and
+    the P number as a number, as FreeCAD's post writes it ("g54.1p03" is "G54.1 P3")."""
     word = " ".join((word or "").upper().replace("P", " P").split())
-    return word
+    return re.sub(r" P0+(?=\d)", " P", word)
 
 
 def _fixture(plane):
