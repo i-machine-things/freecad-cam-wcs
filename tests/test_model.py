@@ -64,6 +64,30 @@ def post(job, name="linuxcnc"):
     return "\n".join(g for _, g in p.export())
 
 
+def post2(job, name):
+    """The job's G-code from the current post name, run for a machine (export2)."""
+    p = Processor.PostProcessorFactory.get_post_processor(job, name)
+    p.reinitialize()
+    p._machine = machine()
+    return "\n".join(g for _, g in p.export2())
+
+
+def post_plain(job, name="linuxcnc"):
+    """The job's G-code as FreeCAD's Post command writes it for a job without a machine: the
+    current post's export(), not export2(). The time it was written is left out."""
+    p = Processor.PostProcessorFactory.get_post_processor(job, name)
+    text = "\n".join(g for _, g in p.export())
+    return "\n".join(line for line in text.splitlines() if "Output Time" not in line)
+
+
+def refusal_by(poster, job, *args):
+    try:
+        poster(job, *args)
+    except Exception as e:
+        return str(e)
+    return None
+
+
 def cuts(gcode, labels):
     """{op label: [(x, y, z)]} of the feed moves and drill points under each op's comment."""
     points, cur, op = {}, {}, None
@@ -180,7 +204,7 @@ def refusal_on(job, machine, retract=True):
     return None
 
 
-def unhooked_post(job):
+def unhooked_post(job, poster=None):
     """The post with CAM WCS's hooks taken out again."""
     saved = {}
     for cls, names in hooks.POST_NEEDS.items():
@@ -193,7 +217,7 @@ def unhooked_post(job):
                 saved[(owner, n)] = current
                 setattr(owner, n, staticmethod(original) if isinstance(current, staticmethod) else original)
     try:
-        return post(job)
+        return (poster or post)(job)
     finally:
         for (owner, n), current in saved.items():
             setattr(owner, n, current)
@@ -215,6 +239,10 @@ def main():
     pocket1 = pocket(op1, m1, "Op1 Pocket", face_at(m1, AT.z + 20, small=2500), ("5mm_Endmill", 1))
     doc.recompute()
     check("a job without a WCS posts exactly as FreeCAD does", post(op1) == unhooked_post(op1))
+    check(
+        "and so it does without a machine (FreeCAD's older posting)",
+        post_plain(op1) == unhooked_post(op1, post_plain),
+    )
     hooks.POST_STATE["ready"] = False
     check("with the post hooks not in place, a job without a WCS still posts", refusal(op1) is None)
     hooks.POST_STATE["ready"] = True
@@ -308,6 +336,14 @@ def main():
         "Op2 Pocket" in cl and near(bounds(cl["Op2 Pocket"])[:5], (32.5, 67.5, 27.5, 52.5, -8.0)),
         str(bounds(cl["Op2 Pocket"])) if "Op2 Pocket" in cl else legacy[:300],
     )
+    plain = post_plain(op2)
+    open(os.path.join(OUT, "op2-no-machine.ngc"), "w").write(plain)
+    cp = cuts(plain, ["Op2 Pocket", "Op2 Drill"])
+    check(
+        "so does posting the job without a machine (FreeCAD's older posting)",
+        set(cp) == set(c2) and all(near(bounds(cp[k]), bounds(c2[k])) for k in c2),
+        str({k: bounds(v) for k, v in cp.items()}),
+    )
 
     # --- a second vise: a plane parallel to the WCS with its own origin --------------------
     vise = PathWorkplane.createWorkplane(
@@ -344,6 +380,12 @@ def main():
     )
     message = refusal(op2, "linuxcnc_legacy") or ""
     check("the legacy post refuses a plane's own origin", "legacy" in message, message[:160])
+    message = refusal_by(post_plain, op2) or ""
+    check(
+        "so does posting without a machine, which selects no plane's work offset either",
+        "without a machine" in message and "Vise 2" in message and "Output tab" in message,
+        message[:220],
+    )
     vise3 = PathWorkplane.createWorkplane(
         op2, label="Vise 3", placement=Placement(wcs2.Placement.Base + Vector(300, 0, 0), wcs2.Placement.Rotation)
     )
@@ -461,6 +503,14 @@ def main():
         near(b[:5], (middle - 4.5, middle + 4.5, 22.5, 57.5, -4.0)),
         str(b),
     )
+    c5 = cuts(post_plain(op3), ["Op3 Face", "Op3 Pocket"])
+    check(
+        "Op3 posts the same without a machine",
+        set(c5) == set(c4) and all(near(bounds(c5[k]), bounds(c4[k])) for k in c4),
+        str({k: bounds(v) for k, v in c5.items()}),
+    )
+    message = refusal_by(post2, op3, "opensbp")
+    check("OpenSBP takes its arcs: a work plane's zero K words are left out", message is None, (message or "")[:200])
 
     # --- indexed: the bevel pocket on a plane tilted to a top WCS, a B axis indexing --------
     ix, mx = make_job(doc, part, "Indexed")
@@ -485,6 +535,12 @@ def main():
     want = (flat[0] + shift[0], flat[1] + shift[0], flat[2], flat[3], flat[4] + shift[2])
     from_wcs = fixtures_while(gi, "Bevel Pocket", ["Top Pocket"])
     b = bounds(from_wcs.get("G54", [(0, 0, 0)]))
+    message = refusal_by(post_plain, ix) or ""
+    check(
+        "posted without a machine, a tilted plane is refused: that posting indexes nothing",
+        "without a machine" in message and "cannot index" in message and "Bevel" in message,
+        message[:220],
+    )
     check(
         "a tilted plane without a Fixture indexes from the WCS's zero, under the WCS's work offset",
         set(from_wcs) == {"G54"} and near(b[:5], want),

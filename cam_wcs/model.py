@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """The WCS of a CAM Job, and how the Job's operations are posted from it.
 
-Mastercam's rule, in FreeCAD's terms:
+The rules, in FreeCAD's terms:
 
 - A Job's WCS is one of its work planes. Its origin and axes are where the part sits on the
   machine; the part itself never moves.
@@ -93,7 +93,7 @@ def ensure_properties(job):
             "App::PropertyLink",
             PROPERTY,
             "WCS",
-            "The work plane this job is set up on (Mastercam's WCS): its origin is program "
+            "The work plane this job is set up on, its WCS: its origin is program "
             "zero and its +Z the machine's Z, and the part does not move. Operations on it, or "
             "on work planes parallel to it, post as 3-axis code from their own plane's origin; "
             "planes tilted to it need rotary axes. Empty: the document's origin and axes.",
@@ -206,6 +206,20 @@ def home_offsets(job, wcs):
     return words + [normal_word(f) for f in job.Fixtures if normal_word(f) not in words]
 
 
+# Two ways of posting that select no plane's own work offset and position no rotary, and write
+# each operation's path as they get it: (who, what to do instead)
+LEGACY = ("a legacy post-processor", "Use a post-processor of the current kind")
+NO_MACHINE = (
+    "FreeCAD's posting of a job without a machine",
+    "Pick a machine for the job on the Job editor's Output tab",
+)
+
+
+def _poster(legacy):
+    """(who, what to do instead) for legacy: True for LEGACY, or LEGACY or NO_MACHINE."""
+    return LEGACY if legacy is True else legacy
+
+
 def post_frame(job, wcs, source, rotary, legacy=False):
     """How the post is to treat source, an operation or dressup of job, whose WCS is wcs.
 
@@ -252,11 +266,16 @@ def post_frame(job, wcs, source, rotary, legacy=False):
                 "%s has no work plane, so it is in the document's XY, which is tilted to %s's "
                 "WCS %s. Set its Work Plane to %s." % (label, job.Label, wcs.Label, wcs.Label)
             )
-        machine = "a legacy post-processor" if legacy else "a machine without rotary axes"
+        if legacy:
+            who, instead = _poster(legacy)
+            raise Refusal(
+                "%s is on work plane %s, which is tilted to %s's WCS %s, and %s cannot index to "
+                "it. %s." % (label, plane.Label, job.Label, wcs.Label, who, instead)
+            )
         raise Refusal(
-            "%s is on work plane %s, which is tilted to %s's WCS %s. With %s every operation "
-            "must be on the WCS or on a work plane parallel to it."
-            % (label, plane.Label, job.Label, wcs.Label, machine)
+            "%s is on work plane %s, which is tilted to %s's WCS %s. With a machine without "
+            "rotary axes every operation must be on the WCS or on a work plane parallel to it."
+            % (label, plane.Label, job.Label, wcs.Label)
         )
 
     turn = FreeCAD.Placement(FreeCAD.Vector(), rel.Rotation)
@@ -265,7 +284,7 @@ def post_frame(job, wcs, source, rotary, legacy=False):
     if offset <= ORIGIN_TOLERANCE:
         inherited = None if _fixture(plane) else _fixture(wcs)
         if legacy:
-            _legacy_fixture(job, label, plane or wcs, _fixture(plane) or inherited)
+            _legacy_fixture(job, label, plane or wcs, _fixture(plane) or inherited, legacy)
         return FreeCAD.Placement(), turn, inherited
 
     # its own origin: program zero under its own Fixture
@@ -276,10 +295,11 @@ def post_frame(job, wcs, source, rotary, legacy=False):
             "Plane to %s, or to a plane with a Fixture of its own." % (label, where, wcs.Label)
         )
     if legacy:
+        who, instead = _poster(legacy)
         raise Refusal(
-            "%s posts from the origin of work plane %s, %s, under that plane's Fixture, and a "
-            "legacy post-processor cannot select a plane's Fixture. Use a post-processor of the "
-            "current kind, or put the operation on %s." % (label, plane.Label, where, wcs.Label)
+            "%s posts from the origin of work plane %s, %s, under that plane's Fixture, and %s "
+            "cannot select a plane's Fixture. %s, or put the operation on %s."
+            % (label, plane.Label, where, who, instead, wcs.Label)
         )
     fixture = _fixture(plane)
     used = home_offsets(job, wcs)
@@ -300,18 +320,21 @@ def post_frame(job, wcs, source, rotary, legacy=False):
     return FreeCAD.Placement(), turn, None
 
 
-def _legacy_fixture(job, label, plane, word):
-    """A legacy post-processor runs the program under the job's own work offsets only, so a
-    Fixture the WCS (or the operation's plane) names must be the job's one work offset."""
+def _legacy_fixture(job, label, plane, word, legacy=True):
+    """A legacy post-processor, or FreeCAD's posting of a job without a machine, runs the
+    program under the job's own work offsets only, so a Fixture the WCS (or the operation's
+    plane) names must be the job's one work offset."""
     if word is None:
         return
+    who, instead = _poster(legacy)
     fixtures = [normal_word(f) for f in job.Fixtures]
     if fixtures != [normal_word(word)]:
         raise Refusal(
-            "%s runs under %s, the Fixture of work plane %s, and a legacy post-processor can only "
-            "use the job's own work offsets (%s). Set the job's work coordinate system to %s alone "
-            "(Job editor, Output tab), or use a post-processor of the current kind."
-            % (label, normal_word(word), plane.Label, ", ".join(fixtures) or "none", normal_word(word))
+            "%s runs under %s, the Fixture of work plane %s, and %s can only use the job's own "
+            "work offsets (%s). Set the job's work coordinate system to %s alone (Job editor, "
+            "Output tab), or %s."
+            % (label, normal_word(word), plane.Label, who, ", ".join(fixtures) or "none",
+               normal_word(word), instead[0].lower() + instead[1:])
         )
 
 

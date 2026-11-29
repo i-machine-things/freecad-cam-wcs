@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""CAM WCS: Mastercam-style work coordinate systems for FreeCAD 26.3 CAM.
+"""CAM WCS: work coordinate systems for FreeCAD 26.3 CAM.
 
 A Job's WCS is one of its own work planes (CAM > Work Plane). The part never moves:
 

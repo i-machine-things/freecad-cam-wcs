@@ -3,12 +3,12 @@
 What CAM WCS does today is in the [README](README.md). These are the next steps, most
 wanted first.
 
-## Assign toolpaths to planes, as in Mastercam
+## Assign toolpaths to planes
 
 Every operation already has FreeCAD's own **Work Plane** field: it is the operation's tool
 plane. CAM WCS reads it, but it can only be set one operation at a time, in that
-operation's editor. In Mastercam you pick toolpaths in the Toolpaths Manager and change
-their planes together, and the manager shows each toolpath's WCS and tool plane beside it.
+operation's editor. A job with several setups wants its toolpaths' planes changed
+together, and each toolpath's plane shown beside it.
 
 - Pick several operations (in the tree, or on the Job editor's Workplan tab) and set their
   work plane in one step: the job's WCS, or any of its work planes.
@@ -17,16 +17,15 @@ their planes together, and the manager shows each toolpath's WCS and tool plane 
 
 ## Show the WCS on the part
 
-Mastercam draws the WCS gnomon where program zero is. FreeCAD's Job draws its origin axes
-at the document's origin, which in a job with a WCS is not program zero. Draw the WCS's
-axes on the part instead, while the job is shown or edited.
+FreeCAD's Job draws its origin axes at the document's origin, which in a job with a WCS is
+not program zero. Draw the WCS's axes on the part instead, where program zero is, while the
+job is shown or edited.
 
 ## Catch set-up problems before posting
 
 Today a job set up wrong (an operation tilted to the WCS on a 3-axis machine, a second
 vise's plane with no Fixture) is refused when it is posted. Report the same in CAM's
-Sanity Check, and offer the next free Fixture where one is missing (Mastercam's automatic
-work offset numbering).
+Sanity Check, and offer the next free Fixture where one is missing.
 
 ## The older CAM Simulator
 
