@@ -11,6 +11,8 @@ ln -s "$REPO" "$H/.local/share/FreeCAD/v26-3/Mod/freecad-cam-wcs-dev"
 export CAM_WCS_REPO="$REPO" OUT="$H"
 echo "profile: $H"
 status=0
+# from the profile, where the posts that write a file of their own (the DXF one writes "-") write it
+cd "$H"
 HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_CACHE_HOME=$H/.cache \
     timeout 1800 "$FC" "$REPO/tests/test_posts.py" </dev/null >"$H/test.log" 2>&1 || status=$?
 grep -E '^(FAIL|NOTE)|pass, |Traceback' "$H/test.log" || cat "$H/test.log"
