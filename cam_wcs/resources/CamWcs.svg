@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+  <!-- CAM WCS: a part in FreeCAD's isometric view, a right-handed work coordinate system on
+       its front-left top corner: +X down-right, +Y up-right (away), +Z up -->
+  <polygon points="16,30 36,40 56,30 36,20" fill="#dfe5ea" stroke="#3c454e" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="16,30 36,40 36,60 16,50" fill="#a7b1bb" stroke="#3c454e" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="36,40 56,30 56,50 36,60" fill="#87939f" stroke="#3c454e" stroke-width="2" stroke-linejoin="round"/>
+  <line x1="16" y1="30" x2="16" y2="12" stroke="#1565d8" stroke-width="5" stroke-linecap="round"/>
+  <line x1="16" y1="30" x2="39.2" y2="41.6" stroke="#d32f2f" stroke-width="5" stroke-linecap="round"/>
+  <line x1="16" y1="30" x2="39.2" y2="18.4" stroke="#2e9a48" stroke-width="5" stroke-linecap="round"/>
+  <polygon points="16,2 10,13 22,13" fill="#1565d8"/>
+  <polygon points="48,46 36.5,46.6 41.9,35.9" fill="#d32f2f"/>
+  <polygon points="48,14 41.9,24.1 36.5,13.4" fill="#2e9a48"/>
+  <circle cx="16" cy="30" r="4.5" fill="#ffffff" stroke="#1f252b" stroke-width="2.5"/>
+</svg>
