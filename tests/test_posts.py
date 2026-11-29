@@ -373,6 +373,22 @@ def main():
                 got,
             )
 
+    # the index comes again after a tool change, as FreeCAD poses the rotary again: a tool
+    # change macro may send it home. With one tool, the two G55 pockets share their index
+    from common import tc as make_tc
+
+    job.OrderOutputBy = "Fixture"
+    for label, tool in (("one tool", top.ToolController), ("a tool change", None)):
+        if tool is None:
+            tool = make_tc(doc, job, "5mm_Endmill", 3)
+            tool.HorizFeed, tool.VertFeed = 600.0, 300.0
+        again.ToolController = tool
+        doc.recompute()
+        kind, text = run(job, "linuxcnc", "export2", fourth_axis(RotationStrategy.NONE))
+        indexes = re.findall(r"(?m)^G0 (G5\d) A0\.000$", text) if kind == "ok" else text[:200]
+        want = ["G54", "G55", "G56"] if label == "one tool" else ["G54", "G55", "G55", "G56"]
+        check("ordered by fixture, %s between the G55 pockets: index lines %s" % (label, want), indexes == want, indexes)
+
     # the machine's Pre- and Post-Fixture blocks wrap a plane's own Fixture selection, as
     # FreeCAD writes them for any fixture; the index move follows on a line of its own
     for strategy, name in ((RotationStrategy.NONE, "linuxcnc"), (RotationStrategy.DWO, "haas")):

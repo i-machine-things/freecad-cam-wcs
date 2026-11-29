@@ -127,11 +127,12 @@ FreeCAD 26.3's **Machine Editor**:
   G0 X0.000 Y57.500
   ```
 
-  The index line comes before the first operation and wherever the work offset changes. The
-  rotary's letter is the machine's rotary axis (**B** turning about Y, or **A** about X), or,
-  for a machine without one, the one the job's planes turn about. A post with words of its
-  own writes the index in them: Heidenhain's selects the preset (`CYCL DEF 247`) and then
-  moves the rotary (`L B+0.000 R0 FMAX`), Dynapath's selects `E02` for G55.
+  The index line comes before the first operation, wherever the work offset changes and
+  after a tool change. The rotary's letter is the machine's rotary axis (**B** turning about
+  Y, or **A** about X), or, for a machine without one, the one the job's planes turn about. A
+  post with words of its own writes the index in them: Heidenhain's selects the preset
+  (`CYCL DEF 247`) and then moves the rotary (`L B+0.000 R0 FMAX`), Dynapath's selects `E02`
+  for G55.
 - **Dynamic work offset (DWO)**: the post programs the rotary's angle (`G0 G55 B-90.000`)
   and the control moves the work offset's zero about its center of rotation; every work
   offset is set with the rotary at 0. FreeCAD's Haas post writes `G255`/`G254` around each
@@ -197,7 +198,8 @@ faces. The examples are for a B axis; for an A axis read X for Y.
    when the rotary cannot turn a plane to face the tool, and, with no strategy declared, when
    a turned plane has no work offset of its own.
 7. **Post.** With no rotation strategy declared, every index is one line after the
-   Pre-Rotary Move, before the first operation and wherever the work offset changes:
+   Pre-Rotary Move, before the first operation, wherever the work offset changes and after a
+   tool change:
 
    ```
    G53 G0 Z0

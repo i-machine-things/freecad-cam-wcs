@@ -503,7 +503,7 @@ def _post(m):
         """Each index is one line: G0, the work offset, the rotary at 0 (G0 G55 B0.000). The
         work offset holds the rotary's position and the plane's zero, set at the machine; the
         program never positions the rotary. The line comes before the first operation of a
-        section and wherever the work offset changes, between the machine's Pre-Rotary Move,
+        section, wherever the work offset changes and after a tool change, between the machine's Pre-Rotary Move,
         which clears the tool before the table turns, and its Post-Rotary Move, as FreeCAD
         wraps a rotary move. A plane's own Fixture selection moves to the index, the machine's
         fixture blocks with it, and goes onto the line."""
@@ -521,6 +521,10 @@ def _post(m):
                         continue
                     # the job's own Fixture line is kept, and changes the work offset: ordered by
                     # operation, G54 comes again before each one, so the next index is written
+                    indexed = None
+                if item.item_type == "tool_controller":
+                    # nor is the rotary assumed after a tool change (FreeCAD poses it again too):
+                    # a tool change macro may send it home
                     indexed = None
                 if item.item_type == "operation" and current is not None and _word(current) != indexed:
                     out.extend(processor._operation_setup(processor._rotary_block_postables("PRE_ROTARY_MOVE")))
