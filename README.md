@@ -18,7 +18,7 @@ definitions and post-processors. This is what changes:
 | | FreeCAD 26.3 on its own | With CAM WCS |
 |---|---|---|
 | Program zero | The document's origin and axes. To cut a part from the bottom, or clamped at an angle, you move and turn the job's model until that face is on top, at the origin (the model's placement, or Setup > Layout > Origin & Alignment). | One of the job's work planes, its WCS. The part never moves, and each job has its own. |
-| An operation on a flipped or tilted work plane, on a 3-axis machine | Refused. | Posted as plain 3-axis code from the WCS. |
+| An operation on a flipped or tilted work plane, on a 3-axis machine | Refused. | Posted as plain 3-axis code from the WCS, when the plane is the WCS or parallel to it. A plane tilted to the WCS still needs rotary axes, so a 3-axis machine refuses it. |
 | An operation on a plane parallel to the table, with an origin of its own (a second vise) | Posted in the document's coordinates, under the plane's Fixture. | Posted from the plane's own origin, under its Fixture. |
 | The CAM Simulator | Cuts down the document's Z. | Shows each job as it sits on the machine. |
 | Posting a job without a machine | Writes each operation in its own plane's frame, without the plane's Fixture. | Posts from the WCS, or refuses what that posting cannot write. |
