@@ -81,22 +81,33 @@ class _Loader(importlib.abc.Loader):
         return getattr(self._loader, name)
 
 
+_RESOLVING = set()
+
+
 class _Finder(importlib.abc.MetaPathFinder):
+    """Finds a hooked module with the finders after it, and wraps its loader. Another add-on
+    hooking the same way asks every finder, this one included: while this one is resolving a
+    module it answers nothing for it, so the two do not ask each other for ever."""
+
     def find_spec(self, fullname, path, target=None):
-        if fullname not in _HOOKS:
+        if fullname not in _HOOKS or fullname in _RESOLVING:
             return None
-        for finder in sys.meta_path:
-            if isinstance(finder, _Finder):
-                continue
-            find = getattr(finder, "find_spec", None)
-            if find is None:
-                continue
-            spec = find(fullname, path, target)
-            if spec is not None:
-                if spec.loader is not None and hasattr(spec.loader, "exec_module"):
-                    spec.loader = _Loader(spec.loader)
-                return spec
-        return None
+        _RESOLVING.add(fullname)
+        try:
+            for finder in sys.meta_path:
+                if isinstance(finder, _Finder):
+                    continue
+                find = getattr(finder, "find_spec", None)
+                if find is None:
+                    continue
+                spec = find(fullname, path, target)
+                if spec is not None:
+                    if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+                        spec.loader = _Loader(spec.loader)
+                    return spec
+            return None
+        finally:
+            _RESOLVING.discard(fullname)
 
 
 class _Observer:
