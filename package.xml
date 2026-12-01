@@ -9,6 +9,7 @@
   <license file="LICENSE">LGPL-2.1-or-later</license>
   <url type="repository" branch="main">https://github.com/i-machine-things/freecad-cam-wcs</url>
   <icon>cam_wcs/resources/CamWcs.svg</icon>
+  <tag>i-machine-things</tag>
   <tag>CAM</tag>
   <tag>WCS</tag>
   <tag>work offset</tag>
