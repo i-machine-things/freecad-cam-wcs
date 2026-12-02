@@ -367,26 +367,61 @@ def main():
 
     from common import faces_facing
 
+    check(
+        "the Workplan tab has no axis box: a plane from the selection takes its axes from the WCS",
+        not hasattr(planes, "faceAxis") and planes.fromSelection.text() == "New from Selection",
+    )
     before_planes = len(model.workplanes_of(job4))
-    far_end = faces_facing(m4, FreeCAD.Vector(1, 0, 0))[0]
+    far = max(m4.Shape.Vertexes, key=lambda v: (v.Point - front_plane.Placement.Base).Length).Point
     FreeCADGui.Selection.clearSelection()
-    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
-    planes.faceAxis.setCurrentIndex(planes.faceAxis.findData("Y"))
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, vertex(m4, far))
     planes.fromSelection.click()
     settle(20)
     selplane = doc.getObject(planes.combo.currentData() or "")
     check(
-        "Create Plane from Selection turns about the picked axis to face the selected face",
+        "New from Selection: a vertex makes a plane at it with the WCS's tilt (the WCS is turned a quarter from "
+        "the document's axes), on the next work offset, and the WCS stays",
         selplane is not None
         and len(model.workplanes_of(job4)) == before_planes + 1
         and model.wcs_of(job4) == front_plane
-        and (selplane.Placement.Base - front_plane.Placement.Base).Length < 1e-6
+        and selplane.Placement.Rotation.isSame(front_plane.Placement.Rotation, 1e-9)
+        and not selplane.Placement.Rotation.isSame(FreeCAD.Rotation(), 1e-3)
+        and (selplane.Placement.Base - far).Length < 1e-6
         and "G59" in planes.status.text(),
         planes.status.text(),
     )
     check("and shows it", selplane is not None and selplane.ViewObject.Visibility)
+    row = panel._camWcsRow
+    check(
+        "the Setup tab's WCS box lists it too",
+        selplane is not None and row.combo.findData(selplane.Name) >= 0,
+        [row.combo.itemText(i) for i in range(row.combo.count())],
+    )
     selplane_name = selplane.Name if selplane else ""
     FreeCADGui.Selection.clearSelection()
+    far_end = faces_facing(m4, FreeCAD.Vector(1, 0, 0))[0]
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    planes.fromSelection.click()
+    settle(20)
+    faceplane = doc.getObject(planes.combo.currentData() or "")
+    z, x = FreeCAD.Vector(0, 0, 1), FreeCAD.Vector(1, 0, 0)
+    turned_x = front_plane.Placement.Rotation.multVec(FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90).multVec(x))
+    check(
+        "a face: Z its normal, X the WCS's X turned the shortest way to it; another work offset, the WCS stays",
+        faceplane is not None
+        and faceplane != selplane
+        and len(model.workplanes_of(job4)) == before_planes + 2
+        and model.wcs_of(job4) == front_plane
+        and faceplane.Placement.Rotation.multVec(z).isEqual(x, 1e-6)
+        and faceplane.Placement.Rotation.multVec(x).isEqual(turned_x, 1e-6)
+        and faceplane.Fixture not in ("", selplane.Fixture),
+        "%s %s" % (planes.status.text(), faceplane.Placement if faceplane else None),
+    )
+    faceplane_name = faceplane.Name if faceplane else ""
+    FreeCADGui.Selection.clearSelection()
+    planes.fromSelection.click()
+    settle(5)
+    check("nothing selected: it says what to select", "Select a planar face" in planes.status.text(), planes.status.text())
 
     shot(panel.form, "workplan-offsets.png")
     panel.reject()
@@ -397,6 +432,7 @@ def main():
         and front4.Workplane.Label == "Indexed Front"
         and not doc.getObjectsByLabel("Indexed X+45°")
         and doc.getObject(selplane_name) is None
+        and doc.getObject(faceplane_name) is None
         and back_plane.Fixture == "G56"
         and front_plane.Fixture == "G55"
         and model.wcs_of(job4) == wcs4,

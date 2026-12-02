@@ -232,19 +232,17 @@ class WorkplanPlanes:
         self.axis.setCurrentIndex(self.axis.findData(model.index_axis(self.job)))
         self.add = QtGui.QPushButton("Add Index Plane")
         self.add.setObjectName("camWcsAddPlane")
-        self.faceAxis = QtGui.QComboBox()
-        self.faceAxis.setObjectName("camWcsFaceAxis")
-        self.faceAxis.addItem("about X (A)", "X")
-        self.faceAxis.addItem("about Y (B)", "Y")
-        self.faceAxis.addItem("about X and Y (A & B)", "XY")
-        self.faceAxis.setCurrentIndex(self.faceAxis.findData(model.index_axis(self.job)))
-        self.fromSelection = QtGui.QPushButton("Create Plane from Selection")
+        self.fromSelection = QtGui.QPushButton("New from Selection")
         self.fromSelection.setObjectName("camWcsPlaneFromSelection")
         self.fromSelection.setToolTip(
-            "Add Index Plane, but the turn comes from the selected planar face instead of the\n"
-            "angle: it is turned about the WCS's axis (axes) above to bring that face to the\n"
-            "tool. Refused when the axis (axes) picked cannot reach it."
+            "A new work plane from the selection, not made the WCS, on the next work offset the\n"
+            "job does not use. Select a planar face, plus a vertex for the origin and an edge for\n"
+            "the X direction; or a vertex alone, for a plane parallel to the WCS there.\n"
+            "Its axes follow the WCS's, tilt included, as an index plane's do."
         )
+        hint = QtGui.QLabel("Select a face (plus a vertex for its origin, an edge for X), or a vertex alone.")
+        hint.setWordWrap(True)
+        hint.setObjectName("camWcsPlaneFromSelectionHint")
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
         self.status.setWordWrap(True)
@@ -258,8 +256,7 @@ class WorkplanPlanes:
         grid.addWidget(self.angle, 2, 1)
         grid.addWidget(self.axis, 2, 2)
         grid.addWidget(self.add, 2, 3)
-        grid.addWidget(QtGui.QLabel("New plane"), 3, 0)
-        grid.addWidget(self.faceAxis, 3, 1, 1, 2)
+        grid.addWidget(hint, 3, 0, 1, 3)
         grid.addWidget(self.fromSelection, 3, 3)
         grid.addWidget(self.status, 4, 0, 1, 4)
         grid.setColumnStretch(1, 1)
@@ -455,7 +452,7 @@ class WorkplanPlanes:
         try:
             before = set(p.Name for p in model.workplanes_of(self.job))
             _, plane = model.plane_from_selection(
-                self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job, axis=self.faceAxis.currentData()
+                self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job
             )
             self.job.Document.recompute()
         except model.Refusal as e:
@@ -463,6 +460,9 @@ class WorkplanPlanes:
             return
         self.fill(select=plane)
         self.show_offset()
+        row = getattr(self.panel, "_camWcsRow", None)
+        if row is not None:
+            row.fill()  # the WCS box on the Setup tab lists the new plane too
         made = plane.Name not in before
         offset = (getattr(plane, "Fixture", "") or "").strip()
         self.status.setText(
