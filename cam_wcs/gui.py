@@ -232,12 +232,18 @@ class WorkplanPlanes:
         self.axis.setCurrentIndex(self.axis.findData(model.index_axis(self.job)))
         self.add = QtGui.QPushButton("Add Index Plane")
         self.add.setObjectName("camWcsAddPlane")
+        self.faceAxis = QtGui.QComboBox()
+        self.faceAxis.setObjectName("camWcsFaceAxis")
+        self.faceAxis.addItem("about X (A)", "X")
+        self.faceAxis.addItem("about Y (B)", "Y")
+        self.faceAxis.addItem("about X and Y (A & B)", "XY")
+        self.faceAxis.setCurrentIndex(self.faceAxis.findData(model.index_axis(self.job)))
         self.fromSelection = QtGui.QPushButton("Create Plane from Selection")
         self.fromSelection.setObjectName("camWcsPlaneFromSelection")
         self.fromSelection.setToolTip(
-            "A new work plane on the selected planar face, origin at a selected vertex and X\n"
-            "along a selected edge, if you like; or at a selected vertex alone, parallel to the\n"
-            "document's XY. Not made the WCS: pick it above and click Make WCS for that."
+            "Add Index Plane, but the turn comes from the selected planar face instead of the\n"
+            "angle: it is turned about the WCS's axis (axes) above to bring that face to the\n"
+            "tool. Refused when the axis (axes) picked cannot reach it."
         )
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
@@ -253,7 +259,8 @@ class WorkplanPlanes:
         grid.addWidget(self.axis, 2, 2)
         grid.addWidget(self.add, 2, 3)
         grid.addWidget(QtGui.QLabel("New plane"), 3, 0)
-        grid.addWidget(self.fromSelection, 3, 1, 1, 3)
+        grid.addWidget(self.faceAxis, 3, 1, 1, 2)
+        grid.addWidget(self.fromSelection, 3, 3)
         grid.addWidget(self.status, 4, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         panel.form.tabWorkplan.layout().addWidget(self.row)
@@ -446,14 +453,21 @@ class WorkplanPlanes:
 
     def add_from_selection(self):
         try:
-            _, plane = model.plane_from_selection(self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job)
+            before = set(p.Name for p in model.workplanes_of(self.job))
+            _, plane = model.plane_from_selection(
+                self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job, axis=self.faceAxis.currentData()
+            )
             self.job.Document.recompute()
         except model.Refusal as e:
             self.status.setText(str(e))
             return
         self.fill(select=plane)
         self.show_offset()
-        self.status.setText("%s made." % plane.Label)
+        made = plane.Name not in before
+        offset = (getattr(plane, "Fixture", "") or "").strip()
+        self.status.setText(
+            "%s %s%s." % (plane.Label, "made" if made else "is already there", ", on work offset %s" % offset if offset else "")
+        )
         FreeCADGui.Selection.clearSelection()
 
 

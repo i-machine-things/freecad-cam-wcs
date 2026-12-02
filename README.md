@@ -104,11 +104,10 @@ offset, and manages the planes:
   *Right*, -90 *Left*, 180 *Bottom*; about X, 90 *Front*, -90 *Back*; any other angle *Y+30°*
   and so on. It gets the next work offset the job does not use (G55, G56...) and follows the
   WCS. Move its origin to wherever that face's zero is.
-- **Create Plane from Selection**: a plane on the selected planar face, origin at a selected
-  vertex and X along a selected edge, if you like; or at a selected vertex alone, parallel to
-  the document's XY. Unlike **New from Selection** on the WCS row, it is not made the WCS: pick
-  it above and click **Make WCS** for that, or give it a **Work offset** and put operations on
-  it directly.
+- **Create Plane from Selection**: the same as **Add Index Plane**, but the turn comes from a
+  selected planar face instead of an angle: about X (A), Y (B) or both (an A&B table), it
+  turns the WCS to bring that face to the tool. Refused when the axis (axes) picked cannot
+  reach it.
 
 A new work plane is shown when it is made, by these buttons and by CAM's own **Work Plane**
 button and **Set Work Plane from Face**: FreeCAD 26.3 makes them hidden.

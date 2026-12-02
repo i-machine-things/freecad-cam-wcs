@@ -340,44 +340,67 @@ def main():
 
     # --- a plane from selection, for the Workplan tab's "Create Plane from Selection" ---------
     before_planes = len(model.workplanes_of(op1))
-    far_corner = AT + Vector(100, 80, 0)
-    pj, new_plane = model.plane_from_selection(
-        doc, [Sel(m1, [face_at(m1, AT.z), vertex_at(m1, far_corner)])], job=op1
+    top_face = face_at(m1, AT.z + 30)
+    pj, same = model.plane_from_selection(doc, [Sel(m1, [top_face])], job=op1, axis="X")
+    check(
+        "a face already facing the tool makes no new plane: the WCS itself",
+        pj == op1 and same == plane and len(model.workplanes_of(op1)) == before_planes,
+        same.Label,
     )
+    front_sub = faces_facing(m1, Vector(0, -1, 0))[0]
+    _, front_plane = model.plane_from_selection(doc, [Sel(m1, [front_sub])], job=op1, axis="X")
     doc.recompute()
     check(
-        "a face and a vertex make a new plane on the right job, not its WCS",
-        pj == op1 and new_plane != plane and model.wcs_of(op1) == plane
-        and len(model.workplanes_of(op1)) == before_planes + 1,
-        new_plane.Label,
+        "about X, a face makes the same plane as the matching Add Index Plane turn",
+        front_plane == model.index_plane(op1, 90, "X") and front_plane.Fixture == "G55",
+        front_plane.Label,
     )
-    check("its origin is the vertex", (new_plane.Placement.Base - far_corner).Length < 1e-6, str(new_plane.Placement))
     check(
-        "its +Z is the face's outward normal, facing down",
-        new_plane.Placement.Rotation.multVec(Vector(0, 0, 1)).isEqual(Vector(0, 0, -1), 1e-6),
-        str(new_plane.Placement.Rotation),
+        "it follows the WCS, turned to bring that face to the tool",
+        model.relative(plane, front_plane.Placement).Rotation.isSame(Rotation(Vector(1, 0, 0), 90), 1e-6),
+        str(front_plane.Placement),
     )
     try:
-        model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, far_corner), vertex_at(m1, corner)])], job=op1)
+        model.plane_from_selection(doc, [Sel(m1, [front_sub])], job=op1, axis="Y")
         message = ""
     except model.Refusal as e:
         message = str(e)
-    check("two vertices and no face is refused with the how-to", message == model.PLANE_HOWTO, message)
+    check("about Y alone, the same face cannot be reached: refused", "Y axis alone" in message, message)
+    right_sub = faces_facing(m1, Vector(1, 0, 0))[0]
+    _, right_plane = model.plane_from_selection(doc, [Sel(m1, [right_sub])], job=op1, axis="Y")
+    doc.recompute()
+    check(
+        "about Y, a different face makes its own plane, on the next work offset",
+        right_plane != front_plane and right_plane.Fixture == "G56",
+        right_plane.Label,
+    )
+    try:
+        model.plane_from_selection(doc, [Sel(m1, [right_sub])], job=op1, axis="XY")
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check("about X and Y, a face straight along X cannot be reached either: refused", "A&B table" in message, message)
+    bevel_sub = faces_facing(m1, NORMAL)[0]
+    _, bevel_plane_y = model.plane_from_selection(doc, [Sel(m1, [bevel_sub])], job=op1, axis="Y")
+    doc.recompute()
+    _, bevel_plane_xy = model.plane_from_selection(doc, [Sel(m1, [bevel_sub])], job=op1, axis="XY")
+    check(
+        "about X and Y, a face reachable by Y alone turns the same way: the plane is reused",
+        bevel_plane_xy == bevel_plane_y,
+        bevel_plane_xy.Label,
+    )
+    try:
+        model.plane_from_selection(doc, [Sel(m1, [top_face, front_sub])], job=op1, axis="X")
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check("two faces is refused with the how-to", message == model.PLANE_HOWTO, message)
     message = ""
     try:
-        model.plane_from_selection(doc, [], job=op1)
+        model.plane_from_selection(doc, [], job=op1, axis="X")
     except model.Refusal as e:
         message = str(e)
     check("nothing selected is refused with the how-to", message == model.PLANE_HOWTO, message)
-    vertex_corner = AT + Vector(100, 0, 0)
-    _, vertex_plane = model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, vertex_corner)])], job=op1)
-    doc.recompute()
-    check(
-        "a vertex alone makes a plane parallel to the document's XY there",
-        (vertex_plane.Placement.Base - vertex_corner).Length < 1e-6
-        and vertex_plane.Placement.Rotation.isSame(Rotation(), 1e-9),
-        str(vertex_plane.Placement),
-    )
 
     # --- Op2: flipped, WCS on the bottom face at the flipped part's front-left corner -------
     op2, m2, wcs2, pocket2, drill2 = build_op2(doc, part)

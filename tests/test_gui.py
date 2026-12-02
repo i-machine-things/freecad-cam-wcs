@@ -345,25 +345,6 @@ def main():
     added = doc.getObject(planes.combo.currentData() or "")
     check("and shows it", added is not None and added.ViewObject.Visibility, added.Label if added else "none")
 
-    before_planes = len(model.workplanes_of(job4))
-    FreeCADGui.Selection.clearSelection()
-    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, model_face(m4, 60))
-    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, vertex(m4, FreeCAD.Vector(15, 10, 60)))
-    planes.fromSelection.click()
-    settle(20)
-    selplane = doc.getObject(planes.combo.currentData() or "")
-    check(
-        "Create Plane from Selection makes a new plane on the face, not the WCS",
-        selplane is not None
-        and len(model.workplanes_of(job4)) == before_planes + 1
-        and model.wcs_of(job4) == wcs4
-        and (selplane.Placement.Base - FreeCAD.Vector(15, 10, 60)).Length < 1e-6,
-        planes.status.text(),
-    )
-    check("and shows it", selplane is not None and selplane.ViewObject.Visibility)
-    selplane_name = selplane.Name if selplane else ""
-    FreeCADGui.Selection.clearSelection()
-
     planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
     settle(5)
     check("the work offset shows the plane's", planes.offset.currentText() == "G56", planes.offset.currentText())
@@ -383,6 +364,30 @@ def main():
         model.wcs_of(job4) == front_plane and front_plane.Fixture == "" and planes.offset.currentText() == "G54",
         planes.status.text(),
     )
+
+    from common import faces_facing
+
+    before_planes = len(model.workplanes_of(job4))
+    far_end = faces_facing(m4, FreeCAD.Vector(1, 0, 0))[0]
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    planes.faceAxis.setCurrentIndex(planes.faceAxis.findData("Y"))
+    planes.fromSelection.click()
+    settle(20)
+    selplane = doc.getObject(planes.combo.currentData() or "")
+    check(
+        "Create Plane from Selection turns about the picked axis to face the selected face",
+        selplane is not None
+        and len(model.workplanes_of(job4)) == before_planes + 1
+        and model.wcs_of(job4) == front_plane
+        and (selplane.Placement.Base - front_plane.Placement.Base).Length < 1e-6
+        and "G59" in planes.status.text(),
+        planes.status.text(),
+    )
+    check("and shows it", selplane is not None and selplane.ViewObject.Visibility)
+    selplane_name = selplane.Name if selplane else ""
+    FreeCADGui.Selection.clearSelection()
+
     shot(panel.form, "workplan-offsets.png")
     panel.reject()
     settle(20)
