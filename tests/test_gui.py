@@ -224,7 +224,7 @@ def main():
     # 3.5D: the Workplan's plane column and row, and the simulator one index position at a time
     from common import build_indexed
 
-    job4, _, wcs4, top4, front4, back4 = build_indexed(doc)
+    job4, m4, wcs4, top4, front4, back4 = build_indexed(doc)
     FreeCADGui.ActiveDocument.setEdit(job4)
     settle(30)
     panel = job4.ViewObject.Proxy.taskPanel
@@ -344,6 +344,26 @@ def main():
     )
     added = doc.getObject(planes.combo.currentData() or "")
     check("and shows it", added is not None and added.ViewObject.Visibility, added.Label if added else "none")
+
+    before_planes = len(model.workplanes_of(job4))
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, model_face(m4, 60))
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, vertex(m4, FreeCAD.Vector(15, 10, 60)))
+    planes.fromSelection.click()
+    settle(20)
+    selplane = doc.getObject(planes.combo.currentData() or "")
+    check(
+        "Create Plane from Selection makes a new plane on the face, not the WCS",
+        selplane is not None
+        and len(model.workplanes_of(job4)) == before_planes + 1
+        and model.wcs_of(job4) == wcs4
+        and (selplane.Placement.Base - FreeCAD.Vector(15, 10, 60)).Length < 1e-6,
+        planes.status.text(),
+    )
+    check("and shows it", selplane is not None and selplane.ViewObject.Visibility)
+    selplane_name = selplane.Name if selplane else ""
+    FreeCADGui.Selection.clearSelection()
+
     planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
     settle(5)
     check("the work offset shows the plane's", planes.offset.currentText() == "G56", planes.offset.currentText())
@@ -371,6 +391,7 @@ def main():
         top4.Workplane == wcs4
         and front4.Workplane.Label == "Indexed Front"
         and not doc.getObjectsByLabel("Indexed X+45°")
+        and doc.getObject(selplane_name) is None
         and back_plane.Fixture == "G56"
         and front_plane.Fixture == "G55"
         and model.wcs_of(job4) == wcs4,

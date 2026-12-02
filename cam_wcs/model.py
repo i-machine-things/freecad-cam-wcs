@@ -913,6 +913,72 @@ def wcs_from_selection(doc, selection, job=None):
     return job, plane, True
 
 
+PLANE_HOWTO = (
+    "Select a planar face of the job's model (plus a vertex for the origin and an edge for "
+    "the X direction, if you like), or a vertex alone for a plane parallel to the document's "
+    "XY at that point."
+)
+
+
+def plane_from_selection(doc, selection, job=None):
+    """Make a new work plane of job from the selection, without changing the job's WCS.
+    Returns (job, plane).
+
+    selection is FreeCADGui.Selection.getSelectionEx() or a list of objects with .Object
+    and .SubElementNames. It may hold:
+      - a planar face of the job's model, plus at most one vertex (the origin) and one
+        straight edge (the X direction): a new work plane on the face;
+      - a vertex alone (and an edge, if you like): a new work plane parallel to the document's
+        XY at that vertex.
+    job, when given (the Job editor), is the job to add it to; otherwise a Job in the
+    selection, the job whose model was picked, or the document's only job."""
+    jobs = jobs_of(doc)
+    if not jobs:
+        raise Refusal("There is no CAM job in this document.")
+    picked_jobs, faces, vertices, edges = [], [], [], []
+    for sel in selection:
+        obj = sel.Object
+        if is_job(obj):
+            picked_jobs.append(obj)
+            continue
+        for sub in [s for s in sel.SubElementNames if s]:
+            if sub.startswith("Face"):
+                faces.append((obj, sub))
+            elif sub.startswith("Vertex"):
+                vertices.append((obj, sub))
+            elif sub.startswith("Edge"):
+                edges.append((obj, sub))
+    if job is None and len(picked_jobs) == 1:
+        job = picked_jobs[0]
+
+    if len(faces) > 1 or len(vertices) > 1 or len(edges) > 1 or not (faces or vertices):
+        raise Refusal(PLANE_HOWTO)
+
+    anchor = (faces or vertices)[0][0]
+    if job is None:
+        job = _job_for(jobs, anchor)
+    base = sub = None
+    if faces:
+        obj, sub = faces[0]
+        base = to_job_model(job, obj)
+        if base is None:
+            raise Refusal("%s is not part of %s's model." % (obj.Label, job.Label))
+        import Path.Base.Util as PathUtil
+
+        if not PathUtil.isPlanarFace(base.Shape.getElement(sub)):
+            raise Refusal("%s.%s is not planar: a work plane needs a planar face." % (obj.Label, sub))
+    origin = None
+    if vertices:
+        obj, name = vertices[0]
+        origin = FreeCAD.Vector(obj.Shape.getElement(name).Point)
+    xdir = None
+    if edges:
+        obj, name = edges[0]
+        xdir = _edge_direction(obj.Shape.getElement(name), origin)
+    plane = create_plane(job, base, sub, origin, xdir)
+    return job, plane
+
+
 def _job_for(jobs, obj):
     if len(jobs) == 1:
         return jobs[0]
@@ -970,14 +1036,15 @@ def _unique_label(doc, stem):
     return label
 
 
-def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
-    """A new work plane of job (FreeCAD's own: Path.Main.Workplane.createWorkplane), made its
-    WCS. On base's planar face sub, origin at the face's centre unless origin (a point) is
-    given; else parallel to the document's XY at origin. xdir turns its X about its Z."""
+def create_plane(job, base=None, sub=None, origin=None, xdir=None, label=None):
+    """A new work plane of job (FreeCAD's own: Path.Main.Workplane.createWorkplane), added to
+    its Workplanes but not made its WCS. On base's planar face sub, origin at the face's
+    centre unless origin (a point) is given; else parallel to the document's XY at origin.
+    xdir turns its X about its Z."""
     import Path.Main.Workplane as PathWorkplane
 
     doc = job.Document
-    label = label or _unique_label(doc, "%s WCS" % job.Label)
+    label = label or _unique_label(doc, "%s Plane" % job.Label)
     if base is None:
         rotation = FreeCAD.Rotation()
         if xdir is not None:
@@ -996,10 +1063,17 @@ def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
                 try:
                     offset.Rotation = FreeCAD.Rotation(Z, _angle_in(frame, xdir))
                 except Refusal:
-                    doc.removeObject(plane.Name)  # no half-made WCS left behind
+                    doc.removeObject(plane.Name)  # no half-made plane left behind
                     raise
             plane.AttachmentOffset = offset
             doc.recompute()
+    return plane
+
+
+def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
+    """A new work plane of job, made its WCS (create_plane)."""
+    doc = job.Document
+    plane = create_plane(job, base, sub, origin, xdir, label=label or _unique_label(doc, "%s WCS" % job.Label))
     set_wcs(job, plane)
     return plane
 

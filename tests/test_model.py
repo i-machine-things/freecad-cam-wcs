@@ -338,6 +338,47 @@ def main():
         str(b),
     )
 
+    # --- a plane from selection, for the Workplan tab's "Create Plane from Selection" ---------
+    before_planes = len(model.workplanes_of(op1))
+    far_corner = AT + Vector(100, 80, 0)
+    pj, new_plane = model.plane_from_selection(
+        doc, [Sel(m1, [face_at(m1, AT.z), vertex_at(m1, far_corner)])], job=op1
+    )
+    doc.recompute()
+    check(
+        "a face and a vertex make a new plane on the right job, not its WCS",
+        pj == op1 and new_plane != plane and model.wcs_of(op1) == plane
+        and len(model.workplanes_of(op1)) == before_planes + 1,
+        new_plane.Label,
+    )
+    check("its origin is the vertex", (new_plane.Placement.Base - far_corner).Length < 1e-6, str(new_plane.Placement))
+    check(
+        "its +Z is the face's outward normal, facing down",
+        new_plane.Placement.Rotation.multVec(Vector(0, 0, 1)).isEqual(Vector(0, 0, -1), 1e-6),
+        str(new_plane.Placement.Rotation),
+    )
+    try:
+        model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, far_corner), vertex_at(m1, corner)])], job=op1)
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check("two vertices and no face is refused with the how-to", message == model.PLANE_HOWTO, message)
+    message = ""
+    try:
+        model.plane_from_selection(doc, [], job=op1)
+    except model.Refusal as e:
+        message = str(e)
+    check("nothing selected is refused with the how-to", message == model.PLANE_HOWTO, message)
+    vertex_corner = AT + Vector(100, 0, 0)
+    _, vertex_plane = model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, vertex_corner)])], job=op1)
+    doc.recompute()
+    check(
+        "a vertex alone makes a plane parallel to the document's XY there",
+        (vertex_plane.Placement.Base - vertex_corner).Length < 1e-6
+        and vertex_plane.Placement.Rotation.isSame(Rotation(), 1e-9),
+        str(vertex_plane.Placement),
+    )
+
     # --- Op2: flipped, WCS on the bottom face at the flipped part's front-left corner -------
     op2, m2, wcs2, pocket2, drill2 = build_op2(doc, part)
     r = wcs2.Placement.Rotation

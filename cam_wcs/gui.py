@@ -232,6 +232,13 @@ class WorkplanPlanes:
         self.axis.setCurrentIndex(self.axis.findData(model.index_axis(self.job)))
         self.add = QtGui.QPushButton("Add Index Plane")
         self.add.setObjectName("camWcsAddPlane")
+        self.fromSelection = QtGui.QPushButton("Create Plane from Selection")
+        self.fromSelection.setObjectName("camWcsPlaneFromSelection")
+        self.fromSelection.setToolTip(
+            "A new work plane on the selected planar face, origin at a selected vertex and X\n"
+            "along a selected edge, if you like; or at a selected vertex alone, parallel to the\n"
+            "document's XY. Not made the WCS: pick it above and click Make WCS for that."
+        )
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
         self.status.setWordWrap(True)
@@ -245,7 +252,9 @@ class WorkplanPlanes:
         grid.addWidget(self.angle, 2, 1)
         grid.addWidget(self.axis, 2, 2)
         grid.addWidget(self.add, 2, 3)
-        grid.addWidget(self.status, 3, 0, 1, 4)
+        grid.addWidget(QtGui.QLabel("New plane"), 3, 0)
+        grid.addWidget(self.fromSelection, 3, 1, 1, 3)
+        grid.addWidget(self.status, 4, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         panel.form.tabWorkplan.layout().addWidget(self.row)
 
@@ -258,6 +267,7 @@ class WorkplanPlanes:
             tabs.connect(self.explain)  # the machine may have changed on the Output tab
         self.apply.clicked.connect(self.set_selected)
         self.add.clicked.connect(self.add_index_plane)
+        self.fromSelection.clicked.connect(self.add_from_selection)
         self.combo.currentIndexChanged.connect(self.show_offset)
         self.offset.textActivated.connect(self.offset_picked)
         self.make.clicked.connect(self.make_wcs)
@@ -433,6 +443,18 @@ class WorkplanPlanes:
         self.status.setText(
             "%s %s%s." % (plane.Label, "made" if made else "is already there", ", on work offset %s" % offset if offset else "")
         )
+
+    def add_from_selection(self):
+        try:
+            _, plane = model.plane_from_selection(self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job)
+            self.job.Document.recompute()
+        except model.Refusal as e:
+            self.status.setText(str(e))
+            return
+        self.fill(select=plane)
+        self.show_offset()
+        self.status.setText("%s made." % plane.Label)
+        FreeCADGui.Selection.clearSelection()
 
 
 @hooks.hook("Path.Main.Gui.Job")
