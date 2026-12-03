@@ -530,6 +530,86 @@ def main():
     except model.Refusal as e:
         message = str(e)
     check("a vertex and a work plane, two origins, are refused with the how-to", message == model.PLANE_HOWTO, message)
+    # an edge for X with the WCS's origin: the same plane whichever way the origin is picked,
+    # its X pointing away from the origin, for edges either way round
+    at_corner = [  # (face, edge) for the faces meeting at the WCS's origin, and their edges there
+        (sub, e)
+        for sub in (front_sub, face_at(m1, AT.z + 30), faces_facing(m1, Vector(-1, 0, 0))[0])
+        for e in m1.Shape.getElement(sub).Edges
+        if isinstance(e.Curve, (Part.Line, Part.LineSegment)) and any((v.Point - corner).Length < 1e-6 for v in e.Vertexes)
+    ]
+    check(
+        "(an edge there ends at the WCS's origin, so the pick of the origin decides X's direction)",
+        any((e.Vertexes[-1].Point - corner).Length < 1e-6 for _, e in at_corner),
+        str([(sub, e.Vertexes[0].Point, e.Vertexes[-1].Point) for sub, e in at_corner]),
+    )
+    for sub, e in at_corner:
+        ends = (e.Vertexes[0].Point, e.Vertexes[-1].Point)
+        away = ((ends[1] - ends[0]) if (ends[0] - corner).Length < 1e-6 else (ends[0] - ends[1])).normalize()
+        pick = Sel(m1, [sub, edge_between(m1, *ends)])
+        _, by_tick = model.plane_from_selection(doc, [pick], job=op1, at_wcs=True)
+        _, by_tree = model.plane_from_selection(doc, [pick, Sel(plane, [])], job=op1)
+        check(
+            "a face and an edge on the WCS's origin, ticked or with the WCS picked: one plane, X away from the origin",
+            by_tick == by_tree and by_tick.Placement.Rotation.multVec(X).isEqual(away, 1e-6)
+            and (by_tick.Placement.Base - corner).Length < 1e-6,
+            "%s %s / %s %s" % (by_tick.Label, by_tick.Placement, by_tree.Label, by_tree.Placement),
+        )
+
+    # Add Index Plane and New from Selection hand back an existing plane only if it follows the
+    # WCS, and never without a work offset of its own
+    own_back = PathWorkplane.createWorkplane(
+        op1, label="Op1 Own Back", placement=plane.Placement.multiply(Placement(Vector(), Rotation(X, -90)))
+    )
+    doc.recompute()
+    back = model.index_plane(op1, -90, "X")
+    check(
+        "a plane at the pose asked for that does not follow the WCS (CAM's own Work Plane) is not handed back: a new "
+        "one is made, attached to the WCS",
+        back != own_back and back.AttachmentSupport[0][0] == plane and own_back.AttachmentSupport[0][0] != plane
+        and model._fixture(back) is not None,
+        "%s on %s, %s" % (back.Label, back.AttachmentSupport, back.Fixture),
+    )
+    on_origin.Fixture = ""
+    real_next = model.next_fixture
+    model.next_fixture = lambda job: None
+    message = ""
+    try:
+        model.index_plane(op1, 90, "X")
+    except model.Refusal as e:
+        message = str(e)
+    model.next_fixture = real_next
+    check(
+        "a plane found again without a work offset, with none free, is refused and left as it was",
+        "work offset" in message and on_origin.Fixture == "",
+        message,
+    )
+    expected = model.next_fixture(op1)
+    again_origin = model.index_plane(op1, 90, "X")
+    check(
+        "with one free, it is handed back on the next work offset",
+        again_origin == on_origin and expected is not None and on_origin.Fixture == expected,
+        "%s %r, expected %r" % (again_origin.Label, on_origin.Fixture, expected),
+    )
+
+    # a face all but opposite the WCS's Z: the half turn about the index axis only within
+    # FreeCAD's own tolerance for a tilted plane; beyond it, the face's own normal
+    for degrees in (1e-3, 1e-5):
+        a = math.radians(degrees)
+        local = Vector(math.sin(a), 0, -math.cos(a))
+        turned_z = model._shortest_turn(op1, local).multVec(Vector(0, 0, 1))
+        check(
+            "a face %g° from opposite the WCS's Z gets a plane whose Z is its normal, within FreeCAD's tolerance"
+            % degrees,
+            turned_z.isEqual(local, model.TILT_TOLERANCE),
+            "%s for %s" % (turned_z, local),
+        )
+    flip = model._shortest_turn(op1, Vector(0, 0, -1))
+    check(
+        "exactly opposite: half a turn about the job's index axis",
+        flip.isSame(Rotation(model.AXES[model.index_axis(op1)], 180), 1e-9),
+        str(flip),
+    )
 
     plain, mp = make_job(doc, part, "Plain")
     _, p_vertex = model.plane_from_selection(doc, [Sel(mp, [vertex_at(mp, far)])], job=plain)

@@ -702,18 +702,46 @@ def _in_wcs(wcs, placement):
     return relative(wcs, placement) if wcs is not None else FreeCAD.Placement(placement)
 
 
+def _follows(plane, wcs):
+    """Whether plane follows wcs as the planes _place_index makes do: wcs itself, or a plane
+    attached to it (ObjectXY), its offset from it the attachment offset."""
+    if plane == wcs:
+        return True
+    support = getattr(plane, "AttachmentSupport", None) or []
+    return getattr(plane, "MapMode", "") == "ObjectXY" and len(support) == 1 and support[0][0] == wcs
+
+
 def _place_index(job, wcs, offset, stem):
     """job's work plane at offset (a Placement: its origin and turn) from wcs, from the
     document's origin and axes for a job without a WCS, with a work offset of its own, the next
     the job does not use (next_fixture); attached to the WCS so it follows it, and so its
-    axes carry the WCS's tilt. An existing plane at that pose is reused (the WCS itself for
-    none). stem names a new one, after job.Label."""
+    axes carry the WCS's tilt. stem names a new one, after job.Label.
+
+    For no offset that is the WCS itself. An existing plane at that pose is handed back if it
+    follows the WCS (_follows; any, for a job without one), given the next work offset if it
+    has lost its own; one that does not (CAM's own Work Plane, on a face) is passed over."""
     import Path.Main.Workplane as PathWorkplane
 
-    for plane in workplanes_of(job):
+    def at_pose(plane):
         rel = _in_wcs(wcs, plane.Placement)
-        if (rel.Base - offset.Base).Length <= ORIGIN_TOLERANCE and rel.Rotation.isSame(offset.Rotation, 1e-9):
-            return plane
+        return (rel.Base - offset.Base).Length <= ORIGIN_TOLERANCE and rel.Rotation.isSame(offset.Rotation, 1e-9)
+
+    if wcs is not None and at_pose(wcs):
+        return wcs
+    home = offset.Base.Length <= ORIGIN_TOLERANCE and offset.Rotation.isSame(FreeCAD.Rotation(), 1e-9)
+    for plane in workplanes_of(job):
+        if plane == wcs or not at_pose(plane) or (wcs is not None and not _follows(plane, wcs)):
+            continue
+        if not home and _fixture(plane) is None:  # at the job's own zero it may share its offset
+            fixture = next_fixture(job)
+            if fixture is None:
+                raise Refusal(
+                    "%s is already there, without a work offset of its own, and every work offset, "
+                    "%s to %s, is in use in %s." % (plane.Label, FIXTURES[0], FIXTURES[-1], job.Label)
+                )
+            PathWorkplane.ensureFixtureProperty(plane)
+            plane.Fixture = fixture
+        return plane
     fixture = next_fixture(job)
     if fixture is None:
         raise Refusal(
@@ -1021,9 +1049,10 @@ def _face_normal(face):
 def _shortest_turn(job, local):
     """The Rotation that turns the WCS's Z the shortest way to local, a unit vector in the WCS's
     axes. For a face an index about the WCS's X or Y brings up, that is the turn Add Index
-    Plane makes. A vector straight opposite the WCS's Z has no shortest way: it is half a turn
-    about the job's index axis (index_axis)."""
-    if local.z < -1.0 + 1e-9:
+    Plane makes. A vector opposite the WCS's Z (within TILT_TOLERANCE, FreeCAD's own test for
+    a tilted plane) has no shortest way: it is half a turn about the job's index axis
+    (index_axis). One further off keeps its own turn, so the plane's Z stays the face's."""
+    if local.isEqual(-Z, TILT_TOLERANCE):
         return FreeCAD.Rotation(AXES[index_axis(job)], 180.0)
     return FreeCAD.Rotation(Z, local)
 
@@ -1057,8 +1086,8 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
     and .SubElementNames. It may hold:
       - a planar face of the job's model, plus at most one point for the origin and one
         straight edge (the X direction): a plane on the face, its Z the face's normal, its X
-        the edge's, else the WCS's X after the WCS is turned the shortest way to face the
-        tool to that face (_shortest_turn);
+        the edge's (pointing away from the origin picked), else the WCS's X after the WCS is
+        turned the shortest way to face the tool to that face (_shortest_turn);
       - a point alone (and an edge, if you like): a plane parallel to the WCS at that point,
         its X turned to the edge.
     A point is a vertex, a hole or a boss (its round edge or face: _point), or a work plane of
@@ -1106,8 +1135,10 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
         origin = _point(*points[0], on=face, up=frame.Rotation.multVec(Z))
     elif planes:
         origin = FreeCAD.Vector(planes[0].Placement.Base)
+    elif face is not None and at_wcs:
+        origin = FreeCAD.Vector(frame.Base)
     xdir = None
-    if straight:
+    if straight:  # away from the origin picked; for the face's centre, as Setup's, the edge's own way
         obj, name = straight[0]
         xdir = _edge_direction(obj.Shape.getElement(name), origin)
 
@@ -1115,7 +1146,7 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
     if face is not None:
         normal = frame.Rotation.inverted().multVec(_face_normal(face))
         if origin is None:
-            origin = FreeCAD.Vector(frame.Base) if at_wcs else face.CenterOfMass
+            origin = face.CenterOfMass
     turn = _shortest_turn(job, normal)
     spin = 0.0
     if xdir is not None:  # the edge's angle about the plane's Z, from where the turn leaves X

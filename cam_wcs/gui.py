@@ -251,12 +251,6 @@ class WorkplanPlanes:
             "makes for that turn. A selected point (a vertex, hole, boss or work plane) still sets\n"
             "the origin."
         )
-        hint = QtGui.QLabel(
-            "Select a face (plus a point for its origin: a vertex, hole, boss or work plane; an edge for X), "
-            "or a point alone."
-        )
-        hint.setWordWrap(True)
-        hint.setObjectName("camWcsPlaneFromSelectionHint")
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
         self.status.setWordWrap(True)
@@ -270,10 +264,9 @@ class WorkplanPlanes:
         grid.addWidget(self.angle, 2, 1)
         grid.addWidget(self.axis, 2, 2)
         grid.addWidget(self.add, 2, 3)
-        grid.addWidget(hint, 3, 0, 1, 3)
+        grid.addWidget(self.atWcs, 3, 0, 1, 3)
         grid.addWidget(self.fromSelection, 3, 3)
-        grid.addWidget(self.atWcs, 4, 0, 1, 4)
-        grid.addWidget(self.status, 5, 0, 1, 4)
+        grid.addWidget(self.status, 4, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         panel.form.tabWorkplan.layout().addWidget(self.row)
 
