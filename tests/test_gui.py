@@ -369,7 +369,8 @@ def main():
 
     check(
         "the Workplan tab has no axis box: a plane from the selection takes its axes from the WCS",
-        not hasattr(planes, "faceAxis") and planes.fromSelection.text() == "New from Selection",
+        not hasattr(planes, "faceAxis") and planes.fromSelection.text() == "New from Selection"
+        and planes.atWcs.text() == "Origin at the WCS origin" and not planes.atWcs.isChecked(),
     )
     before_planes = len(model.workplanes_of(job4))
     far = max(m4.Shape.Vertexes, key=lambda v: (v.Point - front_plane.Placement.Base).Length).Point
@@ -387,6 +388,8 @@ def main():
         and selplane.Placement.Rotation.isSame(front_plane.Placement.Rotation, 1e-9)
         and not selplane.Placement.Rotation.isSame(FreeCAD.Rotation(), 1e-3)
         and (selplane.Placement.Base - far).Length < 1e-6
+        and selplane.AttachmentSupport[0][0] == front_plane
+        and selplane.Label == "Indexed Plane"
         and "G59" in planes.status.text(),
         planes.status.text(),
     )
@@ -417,7 +420,44 @@ def main():
         and faceplane.Fixture not in ("", selplane.Fixture),
         "%s %s" % (planes.status.text(), faceplane.Placement if faceplane else None),
     )
+    check(
+        "like an index plane, it is attached to the WCS with the delta angle from it (a quarter about Y) as its "
+        "offset, and named by it: Right",
+        faceplane is not None
+        and faceplane.MapMode == "ObjectXY" and faceplane.AttachmentSupport[0][0] == front_plane
+        and faceplane.AttachmentOffset.Rotation.isSame(FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90), 1e-9)
+        and faceplane.Label == "Indexed Right" and faceplane.Label in planes.status.text(),
+        "%s %s" % (faceplane.Label if faceplane else None, faceplane.AttachmentOffset if faceplane else None),
+    )
     faceplane_name = faceplane.Name if faceplane else ""
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    FreeCADGui.Selection.addSelection(doc.Name, front_plane.Name)  # the WCS, picked in the tree
+    planes.fromSelection.click()
+    settle(20)
+    centred = doc.getObject(planes.combo.currentData() or "")
+    quarter_y = FreeCAD.Placement(FreeCAD.Vector(), FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90))
+    check(
+        "the face with the WCS picked in the tree: a plane on the WCS's origin turned to the face, as Add Index "
+        "Plane makes it",
+        centred is not None and centred not in (faceplane, selplane, front_plane)
+        and centred.AttachmentSupport[0][0] == front_plane and centred.AttachmentOffset.isSame(quarter_y, 1e-9)
+        and (centred.Placement.Base - front_plane.Placement.Base).Length < 1e-6
+        and "made" in planes.status.text(),
+        "%s %s" % (planes.status.text(), centred.AttachmentOffset if centred else None),
+    )
+    centred_name = centred.Name if centred else ""
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    planes.atWcs.setChecked(True)
+    planes.fromSelection.click()
+    settle(20)
+    planes.atWcs.setChecked(False)
+    check(
+        "the face alone with Origin at the WCS origin ticked: that plane, already there",
+        planes.combo.currentData() == centred_name and "is already there" in planes.status.text(),
+        planes.status.text(),
+    )
     FreeCADGui.Selection.clearSelection()
     planes.fromSelection.click()
     settle(5)
@@ -433,6 +473,7 @@ def main():
         and not doc.getObjectsByLabel("Indexed X+45°")
         and doc.getObject(selplane_name) is None
         and doc.getObject(faceplane_name) is None
+        and doc.getObject(centred_name) is None
         and back_plane.Fixture == "G56"
         and front_plane.Fixture == "G55"
         and model.wcs_of(job4) == wcs4,

@@ -113,8 +113,9 @@ class JobEditorRow:
         self.create.setObjectName("camWcsCreate")
         self.create.setToolTip(
             "A new work plane on the selected planar face, made the WCS.\n"
-            "Also select a vertex for the origin and an edge for the X direction,\n"
-            "or a vertex alone for a WCS parallel to the document's XY there."
+            "Also select a point for the origin (a vertex, or a hole or boss: its round edge or\n"
+            "face) and an edge for the X direction, or a point alone for a WCS parallel to the\n"
+            "document's XY there."
         )
         hint = QtGui.QLabel(
             "Program zero is the WCS origin and the machine's Z its +Z; the part stays where it "
@@ -236,11 +237,24 @@ class WorkplanPlanes:
         self.fromSelection.setObjectName("camWcsPlaneFromSelection")
         self.fromSelection.setToolTip(
             "A new work plane from the selection, not made the WCS, on the next work offset the\n"
-            "job does not use. Select a planar face, plus a vertex for the origin and an edge for\n"
-            "the X direction; or a vertex alone, for a plane parallel to the WCS there.\n"
-            "Its axes follow the WCS's, tilt included, as an index plane's do."
+            "job does not use. Select a planar face, plus a point for the origin (a vertex, a hole\n"
+            "or boss: its round edge or face, or a work plane such as the WCS, picked in the tree)\n"
+            "and an edge for the X direction; or a point alone, for a plane parallel to the WCS there.\n"
+            "Like an index plane, it is attached to the WCS with the turn from it as its offset,\n"
+            "tilt included, and named by that turn (Front, X+30°...)."
         )
-        hint = QtGui.QLabel("Select a face (plus a vertex for its origin, an edge for X), or a vertex alone.")
+        self.atWcs = QtGui.QCheckBox("Origin at the WCS origin")
+        self.atWcs.setObjectName("camWcsPlaneAtWcs")
+        self.atWcs.setToolTip(
+            "Put the new plane's origin on the WCS's origin (on a rotary's axis, with the WCS\n"
+            "centred there) instead of at the selected face's centre: the plane Add Index Plane\n"
+            "makes for that turn. A selected point (a vertex, hole, boss or work plane) still sets\n"
+            "the origin."
+        )
+        hint = QtGui.QLabel(
+            "Select a face (plus a point for its origin: a vertex, hole, boss or work plane; an edge for X), "
+            "or a point alone."
+        )
         hint.setWordWrap(True)
         hint.setObjectName("camWcsPlaneFromSelectionHint")
         self.status = QtGui.QLabel()
@@ -258,7 +272,8 @@ class WorkplanPlanes:
         grid.addWidget(self.add, 2, 3)
         grid.addWidget(hint, 3, 0, 1, 3)
         grid.addWidget(self.fromSelection, 3, 3)
-        grid.addWidget(self.status, 4, 0, 1, 4)
+        grid.addWidget(self.atWcs, 4, 0, 1, 4)
+        grid.addWidget(self.status, 5, 0, 1, 4)
         grid.setColumnStretch(1, 1)
         panel.form.tabWorkplan.layout().addWidget(self.row)
 
@@ -452,7 +467,7 @@ class WorkplanPlanes:
         try:
             before = set(p.Name for p in model.workplanes_of(self.job))
             _, plane = model.plane_from_selection(
-                self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job
+                self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job, at_wcs=self.atWcs.isChecked()
             )
             self.job.Document.recompute()
         except model.Refusal as e:

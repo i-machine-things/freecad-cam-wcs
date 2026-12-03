@@ -28,20 +28,25 @@ from common import (  # noqa: E402
     BEVEL_LENGTH,
     BEVEL_X,
     NORMAL,
+    PLATE_AT,
     SLOPE,
     Sel,
     add_part,
+    add_plate,
     build_op2,
     build_indexed,
     build_op3,
     fourth_axis,
     edge_between,
+    element,
     face_at,
     faces_facing,
     holes,
     make_job,
     pocket,
+    rim,
     vertex_at,
+    wall,
 )
 
 RESULTS = []
@@ -367,6 +372,32 @@ def main():
         model.relative(plane, front_plane.Placement).Rotation.isSame(Rotation(X, 90), 1e-6),
         str(model.relative(plane, front_plane.Placement)),
     )
+    delta = front_plane.AttachmentOffset
+    check(
+        "like an index plane, it is attached to the base WCS with the delta from it as its offset: the quarter "
+        "about X, the face's centre in the WCS's axes",
+        front_plane.MapMode == "ObjectXY" and front_plane.AttachmentSupport[0][0] == plane
+        and delta.Rotation.isSame(Rotation(X, 90), 1e-9)
+        and (delta.Base - plane.Placement.inverse().multVec(front_face.CenterOfMass)).Length < 1e-6,
+        "%s on %s" % (delta, front_plane.AttachmentSupport),
+    )
+    check(
+        "and it is named by that turn, as Add Index Plane names its planes: Front",
+        front_plane.Label.endswith(" Front") and model.delta_label(Rotation(X, 90)) == "Front",
+        front_plane.Label,
+    )
+    kept = model.relative(plane, front_plane.Placement)
+    wcs_offset = plane.AttachmentOffset
+    plane.AttachmentOffset = Placement(wcs_offset.Base + Vector(5, 3, 0), wcs_offset.Rotation)
+    doc.recompute()
+    check(
+        "it follows the WCS: moving the WCS moves it, and the delta from the WCS stays",
+        (front_plane.Placement.Base - front_face.CenterOfMass - Vector(5, 3, 0)).Length < 1e-6
+        and model.relative(plane, front_plane.Placement).isSame(kept, 1e-9),
+        str(front_plane.Placement),
+    )
+    plane.AttachmentOffset = wcs_offset
+    doc.recompute()
     objects = len(doc.Objects)
     _, again = model.plane_from_selection(doc, [Sel(m1, [front_sub])], job=op1)
     check(
@@ -386,7 +417,8 @@ def main():
     check(
         "a face with a vertex and an edge: the origin is the vertex, X runs along the edge away from it",
         right_plane.Fixture == "G56" and (right_plane.Placement.Base - a).Length < 1e-6
-        and rr.multVec(X).isEqual((b - a).normalize(), 1e-6) and rr.multVec(Z).isEqual(X, 1e-6),
+        and rr.multVec(X).isEqual((b - a).normalize(), 1e-6) and rr.multVec(Z).isEqual(X, 1e-6)
+        and right_plane.Label.endswith(" Right"),
         str(right_plane.Placement),
     )
 
@@ -402,9 +434,10 @@ def main():
         "%s %s" % (parallel.Fixture, parallel.Placement),
     )
     check(
-        "it is attached to the WCS, as an index plane is, so that it follows it",
-        parallel.MapMode == "ObjectXY" and parallel.AttachmentSupport[0][0] == plane,
-        "%s %s" % (parallel.MapMode, parallel.AttachmentSupport),
+        "it is attached to the WCS, as an index plane is, so that it follows it; no turn from it, so it is a Plane",
+        parallel.MapMode == "ObjectXY" and parallel.AttachmentSupport[0][0] == plane
+        and parallel.AttachmentOffset.Rotation.isSame(Rotation(), 1e-9) and parallel.Label.endswith(" Plane"),
+        "%s %s %s" % (parallel.MapMode, parallel.AttachmentSupport, parallel.Label),
     )
     _, same_vertex = model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, far)])], job=op1)
     check("the same vertex again gives the same plane", same_vertex == parallel)
@@ -428,8 +461,9 @@ def main():
         and turned.Placement.Rotation.multVec(X).isEqual(
             ((ends[1] - ends[0]) if (ends[0] - corner).Length < 1e-6 else (ends[0] - ends[1])).normalize(), 1e-6
         )
-        and (turned.Placement.Base - corner).Length < 1e-6,
-        str(turned.Placement),
+        and (turned.Placement.Base - corner).Length < 1e-6
+        and turned.Label.endswith(" Z+90°") and abs(turned.AttachmentOffset.Rotation.Angle - math.pi / 2) < 1e-9,
+        "%s %s" % (turned.Label, turned.Placement),
     )
     planes_now, objects_now = len(model.workplanes_of(op1)), len(doc.Objects)
     vertical = edge_between(m1, corner, corner - Vector(0, 0, 30))
@@ -454,12 +488,6 @@ def main():
         except model.Refusal as e:
             message = str(e)
         check("%s is refused with the how-to" % what, message == model.PLANE_HOWTO, message)
-    try:
-        model.plane_from_selection(doc, [Sel(m1, [holes(m1)[0]])], job=op1)
-        message = ""
-    except model.Refusal as e:
-        message = str(e)
-    check("a curved face is refused", "not planar" in message, message)
     real_next = model.next_fixture
     model.next_fixture = lambda job: None
     try:
@@ -477,6 +505,32 @@ def main():
     finally:
         model.next_fixture = real_next
 
+    # a work plane picked in the tree with the face, or Origin at the WCS origin ticked: the
+    # plane on the WCS's origin turned to the face, as Add Index Plane makes it
+    _, on_origin = model.plane_from_selection(doc, [Sel(m1, [front_sub]), Sel(plane, [])], job=op1)
+    doc.recompute()
+    check(
+        "a face with the WCS picked in the tree: a plane on the WCS's origin turned to the face, on the next work "
+        "offset; Add Index Plane's plane for a quarter about X",
+        on_origin not in (plane, front_plane) and on_origin.Fixture == "G59"
+        and on_origin.AttachmentOffset.isSame(Placement(Vector(), Rotation(X, 90)), 1e-9)
+        and (on_origin.Placement.Base - corner).Length < 1e-6
+        and model.index_plane(op1, 90, "X") == on_origin,
+        "%s %s %s" % (on_origin.Label, on_origin.Fixture, on_origin.AttachmentOffset),
+    )
+    _, ticked = model.plane_from_selection(doc, [Sel(m1, [front_sub])], job=op1, at_wcs=True)
+    check("the face alone, with Origin at the WCS origin: the same plane", ticked == on_origin, ticked.Label)
+    _, top_ticked = model.plane_from_selection(doc, [Sel(m1, [face_at(m1, AT.z + 30)])], job=op1, at_wcs=True)
+    check("the top face with it: the WCS itself, no new plane", top_ticked == plane, top_ticked.Label)
+    _, still_vertex = model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, far)])], job=op1, at_wcs=True)
+    check("a picked vertex still sets the origin with it", still_vertex == parallel, still_vertex.Label)
+    message = ""
+    try:
+        model.plane_from_selection(doc, [Sel(m1, [vertex_at(m1, far)]), Sel(plane, [])], job=op1)
+    except model.Refusal as e:
+        message = str(e)
+    check("a vertex and a work plane, two origins, are refused with the how-to", message == model.PLANE_HOWTO, message)
+
     plain, mp = make_job(doc, part, "Plain")
     _, p_vertex = model.plane_from_selection(doc, [Sel(mp, [vertex_at(mp, far)])], job=plain)
     _, p_face = model.plane_from_selection(doc, [Sel(mp, [front_sub])], job=plain)
@@ -484,13 +538,116 @@ def main():
     check(
         "without a WCS the document's axes stand in for it: a vertex gives a plane parallel to the document's XY",
         model.wcs_of(plain) is None and (p_vertex.Placement.Base - far).Length < 1e-6
-        and p_vertex.Placement.Rotation.isSame(Rotation(), 1e-9) and p_vertex.Fixture == "G55",
-        str(p_vertex.Placement),
+        and p_vertex.Placement.Rotation.isSame(Rotation(), 1e-9) and p_vertex.Fixture == "G55"
+        and p_vertex.Label.endswith(" Plane"),
+        "%s %s" % (p_vertex.Label, p_vertex.Placement),
     )
     check(
         "and a face a plane turned from them: Z the normal, X the document's X turned the shortest way",
-        p_face.Placement.Rotation.isSame(Rotation(X, 90), 1e-6) and p_face.Fixture == "G56",
-        str(p_face.Placement),
+        p_face.Placement.Rotation.isSame(Rotation(X, 90), 1e-6) and p_face.Fixture == "G56"
+        and p_face.Label.endswith(" Front"),
+        "%s %s" % (p_face.Label, p_face.Placement),
+    )
+    message = ""
+    try:
+        model.plane_from_selection(doc, [Sel(m1, [front_sub]), Sel(p_vertex, [])], job=op1)
+    except model.Refusal as e:
+        message = str(e)
+    check("another job's work plane is refused", "a work plane of Plain, not of Op1" in message, message)
+
+    # --- holes and bosses stand for points: a round face or edge, for the origin -----------
+    plate = add_plate(doc)
+    pj, mpl = make_job(doc, plate, "Plate")
+    P = PLATE_AT
+    top_p = face_at(mpl, P.z + 10)
+    boss = wall(mpl, P + Vector(15, 20, 18))
+    front_edge = edge_between(mpl, P + Vector(0, 0, 10), P + Vector(60, 0, 10))
+    _, pw, made = model.wcs_from_selection(doc, [Sel(mpl, [top_p, boss, front_edge])], job=pj)
+    doc.recompute()
+    check(
+        "Setup's New from Selection takes a boss for the origin: with the face it stands on, its centre on the face",
+        made and model.wcs_of(pj) == pw and (pw.Placement.Base - (P + Vector(15, 20, 10))).Length < 1e-6
+        and pw.Placement.Rotation.isSame(Rotation(), 1e-9),
+        str(pw.Placement),
+    )
+    _, boss_top = model.plane_from_selection(doc, [Sel(mpl, [boss])], job=pj)
+    doc.recompute()
+    check(
+        "a boss alone: a plane parallel to the WCS at the centre of its top, the rim the tool comes to",
+        (boss_top.Placement.Base - (P + Vector(15, 20, 18))).Length < 1e-6
+        and boss_top.Placement.Rotation.isSame(Rotation(), 1e-9) and boss_top.Fixture == "G55"
+        and boss_top.Label.endswith(" Plane") and boss_top.AttachmentSupport[0][0] == pw,
+        "%s %s %s" % (boss_top.Label, boss_top.Fixture, boss_top.Placement),
+    )
+    _, by_rim = model.plane_from_selection(doc, [Sel(mpl, [rim(mpl, P + Vector(15, 20, 18))])], job=pj)
+    check("its top edge, a circle, is the same point: the same plane", by_rim == boss_top, by_rim.Label)
+    _, on_top = model.plane_from_selection(doc, [Sel(mpl, [top_p, boss])], job=pj)
+    check("with the face it stands on: its centre on the face, here the WCS itself", on_top == pw, on_top.Label)
+    _, sunk = model.plane_from_selection(doc, [Sel(mpl, [wall(mpl, P + Vector(30, 10, 10))])], job=pj)
+    doc.recompute()
+    check(
+        "a countersink, a cone, is a hole too: the centre of its mouth",
+        (sunk.Placement.Base - (P + Vector(30, 10, 10))).Length < 1e-6 and sunk.Fixture == "G56",
+        "%s %s" % (sunk.Fixture, sunk.Placement),
+    )
+    mouth = P + Vector(30, 30, 10)
+    _, slanted = model.plane_from_selection(doc, [Sel(mpl, [rim(mpl, mouth)])], job=pj)
+    doc.recompute()
+    check(
+        "a hole drilled at a slant meets the top in an ellipse: its centre, the hole's on the top",
+        (slanted.Placement.Base - mouth).Length < 1e-6 and slanted.Fixture == "G57",
+        "%s %s" % (slanted.Fixture, slanted.Placement),
+    )
+    _, slanted_wall = model.plane_from_selection(doc, [Sel(mpl, [wall(mpl, mouth)])], job=pj)
+    check(
+        "its wall alone: the same, the centre of its mouth (not the end of the wall along its axis)",
+        slanted_wall == slanted,
+        "%s %s" % (slanted_wall.Label, slanted_wall.Placement),
+    )
+    cross = wall(mpl, P + Vector(0, 35, 5))
+    dome = element(mpl, lambda f: isinstance(f, Part.Face) and isinstance(f.Surface, Part.Sphere))[0]
+    planes_p, objects_p = len(model.workplanes_of(pj)), len(doc.Objects)
+    for what, make, selection, words in (
+        ("a cross hole's wall alone, along the plane", model.plane_from_selection, [Sel(mpl, [cross])], "round edges"),
+        ("so in Setup", model.wcs_from_selection, [Sel(mpl, [cross])], "round edges"),
+        ("a face neither planar nor round, a dome", model.plane_from_selection, [Sel(mpl, [dome])], "neither planar nor round"),
+        ("so in Setup", model.wcs_from_selection, [Sel(mpl, [dome])], "neither planar nor round"),
+    ):
+        message = ""
+        try:
+            make(doc, selection, job=pj)
+        except model.Refusal as e:
+            message = str(e)
+        check(
+            "%s is refused, and leaves nothing behind" % what,
+            words in message and len(model.workplanes_of(pj)) == planes_p and len(doc.Objects) == objects_p
+            and model.wcs_of(pj) == pw,
+            message,
+        )
+    _, cross_end = model.plane_from_selection(doc, [Sel(mpl, [rim(mpl, P + Vector(0, 35, 5))])], job=pj)
+    left = faces_facing(mpl, Vector(-1, 0, 0))[0]
+    _, on_left = model.plane_from_selection(doc, [Sel(mpl, [left, cross])], job=pj)
+    doc.recompute()
+    check(
+        "but its edge alone is a point: a plane parallel to the WCS at its centre",
+        (cross_end.Placement.Base - (P + Vector(0, 35, 5))).Length < 1e-6
+        and cross_end.Placement.Rotation.isSame(Rotation(), 1e-9),
+        str(cross_end.Placement),
+    )
+    check(
+        "and with the face it is drilled in, its wall gives its centre on the face, the plane turned to the face: Left",
+        (on_left.Placement.Base - (P + Vector(0, 35, 5))).Length < 1e-6
+        and on_left.Placement.Rotation.multVec(Z).isEqual(Vector(-1, 0, 0), 1e-6)
+        and on_left.Label.endswith(" Left") and on_left.AttachmentSupport[0][0] == pw,
+        "%s %s" % (on_left.Label, on_left.Placement),
+    )
+    _, by_ellipse, _ = model.wcs_from_selection(doc, [Sel(mpl, [rim(mpl, mouth)])], job=pj)
+    doc.recompute()
+    check(
+        "Setup's New from Selection takes a hole's edge alone: a WCS parallel to the document's XY at its centre",
+        model.wcs_of(pj) == by_ellipse and (by_ellipse.Placement.Base - mouth).Length < 1e-6
+        and by_ellipse.Placement.Rotation.isSame(Rotation(), 1e-9),
+        str(by_ellipse.Placement),
     )
 
     # --- Op2: flipped, WCS on the bottom face at the flipped part's front-left corner -------
@@ -517,6 +674,29 @@ def main():
         "the part did not move",
         part.Placement.isSame(Placement(AT, Rotation()), 1e-9) and m2.Placement.isSame(m1.Placement, 1e-9),
     )
+    hole = holes(m2)[0]
+    hole_axis = m2.Shape.getElement(hole).Surface
+    mouth2 = hole_axis.Center + Vector(0, 0, AT.z - hole_axis.Center.z)  # the holes are drilled from the bottom
+    planes2 = len(model.workplanes_of(op2))
+    _, at_hole = model.plane_from_selection(doc, [Sel(m2, [hole])], job=op2)
+    doc.recompute()
+    check(
+        "a hole alone, the part flipped: a plane parallel to the WCS at the centre of its mouth, the rim the tool "
+        "comes to, not its floor",
+        (at_hole.Placement.Base - mouth2).Length < 1e-6
+        and at_hole.Placement.Rotation.isSame(wcs2.Placement.Rotation, 1e-9)
+        and at_hole.Label.endswith(" Plane") and len(model.workplanes_of(op2)) == planes2 + 1,
+        str(at_hole.Placement),
+    )
+    _, with_face = model.plane_from_selection(doc, [Sel(m2, [face_at(m2, AT.z), hole])], job=op2)
+    _, by_mouth = model.plane_from_selection(doc, [Sel(m2, [rim(m2, mouth2)])], job=op2)
+    check(
+        "with the face it is drilled in, or by the edge of its mouth: the same point, the same plane",
+        with_face == at_hole and by_mouth == at_hole,
+        "%s %s" % (with_face.Label, by_mouth.Label),
+    )
+    doc.removeObject(at_hole.Name)  # not one of the job's setups
+    doc.recompute()
 
     g2 = post(op2)
     open(os.path.join(OUT, "op2.ngc"), "w").write(g2)
@@ -762,8 +942,10 @@ def main():
         str(second.Placement),
     )
     check(
-        "it is a plane of its own on the next work offset, attached to the WCS; the WCS is unchanged",
+        "it is a plane of its own on the next work offset, attached to the WCS with no delta from it; the WCS is "
+        "unchanged",
         second != wcs3 and second.Fixture == "G55" and second.AttachmentSupport[0][0] == wcs3
+        and second.AttachmentOffset.Rotation.isSame(Rotation(), 1e-9)
         and model.wcs_of(op3) == wcs3 and len(model.workplanes_of(op3)) == wcs3_planes + 1,
         "%s %s" % (second.Fixture, second.AttachmentSupport),
     )
@@ -819,6 +1001,28 @@ def main():
         from_top.Placement.Rotation.multVec(Z).isEqual(Vector(0, 0, 1), 1e-6)
         and model.relative(wcs3, from_top.Placement).Rotation.isSame(Rotation(Vector(0, 1, 0), -BEVEL_ANGLE), 1e-6),
         str(model.relative(wcs3, from_top.Placement)),
+    )
+    check(
+        "the delta angle from the tilted WCS is its attachment offset (32 degrees about Y) and its name: Y-32°",
+        from_top.MapMode == "ObjectXY" and from_top.AttachmentSupport[0][0] == wcs3
+        and from_top.AttachmentOffset.Rotation.isSame(Rotation(Vector(0, 1, 0), -BEVEL_ANGLE), 1e-9)
+        and from_top.Label.endswith(" Y-32°"),
+        "%s %s" % (from_top.Label, from_top.AttachmentOffset),
+    )
+    model_turns = (
+        (Rotation(Vector(0, 1, 0), 90), "Right"),
+        (Rotation(X, -90), "Back"),
+        (Rotation(X, 180), "Bottom"),
+        (Rotation(X, 45), "X+45°"),
+        (Rotation(Vector(0, 1, 0), -30), "Y-30°"),
+        (Rotation(Vector(1, 1, 0), 40), "Tilt 40°"),
+        (Rotation(), "Plane"),
+    )
+    check(
+        "a turn is named as Add Index Plane names its planes; any other tilt by its angle; none, Plane",
+        all(model.delta_label(r) == name for r, name in model_turns)
+        and model.delta_label(Rotation(), 90) == "Z+90°" and model.delta_label(Rotation(), 0) == "Plane",
+        [(name, model.delta_label(r)) for r, name in model_turns],
     )
 
     # --- 3.5D: one job on a 4th axis, each toolpath on its own plane, each plane on a work

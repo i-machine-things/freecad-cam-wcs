@@ -133,6 +133,60 @@ def holes(obj):
     ]
 
 
+def _rim_at(edge, centre):
+    """Whether edge is a circle or an ellipse centred on centre."""
+    return (
+        isinstance(edge, Part.Edge)
+        and not edge.Degenerated
+        and isinstance(edge.Curve, (Part.Circle, Part.Ellipse))
+        and (edge.Curve.Center - centre).Length < 1e-6
+    )
+
+
+def rim(obj, centre):
+    """The round edge (a circle, or an ellipse) centred on centre: a hole's or a boss's rim."""
+    return element(obj, lambda e: _rim_at(e, centre))[0]
+
+
+def wall(obj, centre):
+    """The wall of the hole or boss (a cylinder, or a cone) with a rim centred on centre."""
+    return element(
+        obj,
+        lambda f: isinstance(f, Part.Face)
+        and isinstance(f.Surface, (Part.Cylinder, Part.Cone))
+        and any(_rim_at(e, centre) for e in f.Edges),
+    )[0]
+
+
+# --- holes and bosses: a plate with one of each kind -----------------------------------------
+
+PLATE_AT = Vector(150, -20, 0)  # away from the block
+
+
+def plate_shape():
+    """A 60 x 40 x 10 plate. On its top: a boss 10 across and 8 high at (15, 20), a dome 8
+    across at (48, 20), a countersunk hole at (30, 10) (4 across, the countersink 8 across, 2
+    deep) and a hole 4 across at (30, 30) drilled at a slant towards +Y (1 in 2), so that it
+    meets the top in an ellipse. Through it along X: a cross hole 3 across at Y 35, Z 5."""
+    s = Part.makeBox(60, 40, 10)
+    s = s.fuse(Part.makeCylinder(5, 8, Vector(15, 20, 10)))
+    s = s.fuse(Part.makeSphere(4, Vector(48, 20, 10)))
+    s = s.cut(Part.makeCone(2, 4, 2, Vector(30, 10, 8)))
+    s = s.cut(Part.makeCylinder(2, 12, Vector(30, 10, -1)))
+    slant = Vector(0, 1, 2).normalize()
+    s = s.cut(Part.makeCylinder(2, 30, Vector(30, 30, 10) - slant * 15, slant))
+    s = s.cut(Part.makeCylinder(1.5, 62, Vector(-1, 35, 5), Vector(1, 0, 0)))
+    return s.removeSplitter()
+
+
+def add_plate(doc):
+    plate = doc.addObject("Part::Feature", "Plate")
+    plate.Shape = plate_shape()
+    plate.Placement = Placement(PLATE_AT, Rotation())
+    doc.recompute()
+    return plate
+
+
 def _with_tool(job, make, tool):
     """make() an operation and give it tool: a tool controller, or (bit, number) for a new
     one. A job made in the GUI starts with a default tool controller, and with two the GUI

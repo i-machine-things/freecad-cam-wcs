@@ -33,14 +33,16 @@ A job without a WCS is posted exactly as FreeCAD posts it.
 
 1. Create the job as usual. In the Job editor, go to **Setup > Layout > Work Coordinate
    System (WCS)**. Select a planar face of the part (for Op2, its bottom face), and if you like
-   a vertex for the origin and an edge for the X direction. Then click **New from Selection**.
-   You can also pick one of the job's existing work planes from the list.
+   a point for the origin and an edge for the X direction. A point is a vertex, or a hole or a
+   boss: its round edge (the circle's centre) or its wall (where its axis meets the face). Then
+   click **New from Selection**. You can also pick one of the job's existing work planes from
+   the list.
 
    ![The WCS row in the Job editor](docs/images/wcs-row.png)
 
    The **WCS** button in the CAM toolbar, next to **Work Plane**, does the same from the
-   selection: a work plane of the job, a planar face (plus a vertex and an edge), or a vertex
-   alone for a WCS parallel to the document's XY at that point (handy for Op1's corner).
+   selection: a work plane of the job, a planar face (plus a point and an edge), or a point
+   alone for a WCS parallel to the document's XY there (handy for Op1's corner).
 2. Add operations. A new one starts on the work plane of the operation before it, as FreeCAD
    does, and on the WCS when there is none.
 3. Post. The G-code is written from the WCS. For Op2 that means "as if lying flat": Z0 on the
@@ -105,18 +107,23 @@ offset, and manages the planes:
   and so on. It gets the next work offset the job does not use (G55, G56...) and follows the
   WCS. Move its origin to wherever that face's zero is.
 - **New from Selection**: a plane from the 3D selection, as **New from Selection** on the WCS
-  row makes the WCS, but not made the WCS: select a planar face (plus a vertex for the origin
-  and an edge for the X direction, if you like), or a vertex alone. Its axes are the WCS's,
-  tilt included, as an index plane's are:
-  - a vertex alone gives a plane parallel to the WCS there (a second vise, say), attached to
-    the WCS so that it follows it, its X turned to the edge if one is selected;
-  - a face gives a plane on it: Z the face's normal, origin at the face's centre (or the
-    selected vertex), X along the selected edge, or else the WCS's X turned the shortest way
-    to that normal. For a face an index about X or Y brings up, that is the plane **Add Index
-    Plane** makes, with its origin on the face.
+  row makes the WCS, but not made the WCS. Select a planar face, plus a point for the origin
+  and an edge for the X direction if you like, or a point alone. The plane is built as an index
+  plane is: attached to the WCS, with its origin and its turn from the WCS as its offset, so it
+  follows the WCS and carries its tilt, and named by that turn (*Front*, *Y-32°*, or *Plane*
+  for none):
+  - a face gives a plane on it: Z the face's normal, X along the selected edge, or else the
+    WCS's X turned the shortest way to that normal. Its origin is the selected point, else the
+    face's centre, or, with **Origin at the WCS origin** ticked, the WCS's origin. For a face
+    an index about X or Y brings up, that last one is the plane **Add Index Plane** makes;
+  - a point alone gives a plane parallel to the WCS there (a second vise, say), its X turned
+    to the edge if one is selected.
 
-  It gets the next work offset the job does not use (G55, G56...), and the same selection
-  again gives the same plane.
+  A point is a vertex; a hole or a boss, by its round edge (the circle's centre) or its wall
+  (the centre of the rim the tool comes to, or, with a face, where its axis meets the face); or
+  a work plane picked in the tree, such as the WCS (its origin). The plane gets the next work
+  offset the job does not use (G55, G56...), and the same selection again gives the same
+  plane.
 
 A new work plane is shown when it is made, by these buttons and by CAM's own **Work Plane**
 button and **Set Work Plane from Face**: FreeCAD 26.3 makes them hidden.
@@ -189,17 +196,19 @@ faces. The examples are for a B axis; for an A axis read X for Y.
    and pick it in **Setup > Layout > Stock** with **Use existing solid**. In the **Output**
    tab, pick the machine and the job's work offset (**Work Coordinate Systems**, G54).
 3. **Set the WCS: the home position, B0, on the job's work offset.** In **Setup > Layout >
-   Work Coordinate System (WCS)**, select a face of the part (and a vertex for the origin, an
-   edge for X, if you like) and click **New from Selection**, or pick a plane on the
-   **Workplan** tab and click **Make WCS**. Its origin is G54's zero, its +Z the spindle at B0.
+   Work Coordinate System (WCS)**, select a face of the part (and a point for the origin, a
+   vertex, a hole or a boss, and an edge for X, if you like) and click **New from Selection**,
+   or pick a plane on the **Workplan** tab and click **Make WCS**. Its origin is G54's zero,
+   its +Z the spindle at B0.
 4. **Make a plane for each face.** On the **Workplan** tab, set **Index plane** to the angle
    and **about Y (B)**, and click **Add Index Plane**. The new plane follows the WCS, is named
    for its face (*Job Right*) and gets the next free work offset; the Plane column shows it as
-   *Job Right (Y+90°, G55)*. A plane made on a face with CAM's own **Work Plane** button works
-   too; give it a **Work offset**. Then move each plane's origin to
-   that face's zero: in the tree, under the job's **Workplanes**, double-click the plane to open
-   FreeCAD's attachment editor and change its offset. The plane's +Z must point out of the
-   face, toward the tool.
+   *Job Right (Y+90°, G55)*. Then move each plane's origin to that face's zero: in the tree,
+   under the job's **Workplanes**, double-click the plane to open FreeCAD's attachment editor
+   and change its offset. Or make the plane where it belongs: select the face and its zero (a
+   vertex, a hole, a boss) and click **New from Selection** on the same tab. A plane made on a
+   face with CAM's own **Work Plane** button works too; give it a **Work offset**. The plane's
+   +Z must point out of the face, toward the tool.
 5. **Add the operations.** Make them as usual; a new one starts on the plane of the one before
    it, or on the WCS. On the **Workplan** tab, select operations, pick a plane and click **Set
    for Selected**; the Plane column shows each one's plane, turn and work offset. Depths and
