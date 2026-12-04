@@ -30,9 +30,9 @@ Z = FreeCAD.Vector(0, 0, 1)
 TILT_TOLERANCE = 1e-6  # as FreeCAD's own test for a tilted work plane
 ORIGIN_TOLERANCE = 1e-4  # mm: plane origins closer than this are one origin
 HOWTO = (
-    "Select a work plane of the job, or a planar face of its model (plus a vertex for the "
-    "origin and an edge for the X direction, if you like), or a vertex alone for a WCS "
-    "parallel to the document's XY at that point."
+    "Select a work plane of the job, or a planar face of its model (plus a point for the "
+    "origin, a vertex or a hole or boss (its round edge or face), and an edge for the X "
+    "direction, if you like), or a point alone for a WCS parallel to the document's XY there."
 )
 
 
@@ -289,8 +289,8 @@ def index_mode(strategy):
     post reads it: None without rotary axes):
       "offsets"     None, or no rotary: each plane's work offset holds the rotary's position
                     and the plane's zero, set at the machine; every index is G0 G55 B0;
-      "programmed"  DWO or TWP (post transform is refused, as FreeCAD refuses it): the post
-                    positions the rotary from the WCS, as FreeCAD does."""
+      "programmed"  DWO, TWP or post transform (refused by the posts that cannot write it):
+                    the post positions the rotary from the WCS, as FreeCAD does."""
     value = getattr(strategy, "value", strategy)
     return "offsets" if value in (None, "none") else "programmed"
 
@@ -697,42 +697,85 @@ def make_wcs(job, plane):
     return plane
 
 
-def index_plane(job, degrees, axis="X"):
-    """job's work plane turned degrees about its WCS's X (an A axis) or Y (a B axis), with
-    the WCS origin and a work offset of its own, the next the job does not use (next_fixture).
-    It is attached to the WCS, so it follows it. The WCS itself for 0; an
-    existing plane with that turn is reused."""
+def _in_wcs(wcs, placement):
+    """placement as seen from the WCS; from the document's origin and axes without one."""
+    return relative(wcs, placement) if wcs is not None else FreeCAD.Placement(placement)
+
+
+def _follows(plane, wcs):
+    """Whether plane follows wcs as the planes _place_index makes do: wcs itself, or a plane
+    attached to it (ObjectXY), its offset from it the attachment offset."""
+    if plane == wcs:
+        return True
+    support = getattr(plane, "AttachmentSupport", None) or []
+    return getattr(plane, "MapMode", "") == "ObjectXY" and len(support) == 1 and support[0][0] == wcs
+
+
+def _place_index(job, wcs, offset, stem):
+    """job's work plane at offset (a Placement: its origin and turn) from wcs, from the
+    document's origin and axes for a job without a WCS, with a work offset of its own, the next
+    the job does not use (next_fixture); attached to the WCS so it follows it, and so its
+    axes carry the WCS's tilt. stem names a new one, after job.Label.
+
+    For no offset that is the WCS itself. An existing plane at that pose is handed back if it
+    follows the WCS (_follows; any, for a job without one), given the next work offset if it
+    has lost its own; one that does not (CAM's own Work Plane, on a face) is passed over."""
     import Path.Main.Workplane as PathWorkplane
 
-    wcs = wcs_of(job)
-    if wcs is None:
-        raise Refusal("Set %s's WCS first: index planes turn about its axes." % job.Label)
-    turn = _turn(degrees)
-    if turn == 0.0:
+    def at_pose(plane):
+        rel = _in_wcs(wcs, plane.Placement)
+        return (rel.Base - offset.Base).Length <= ORIGIN_TOLERANCE and rel.Rotation.isSame(offset.Rotation, 1e-9)
+
+    if wcs is not None and at_pose(wcs):
         return wcs
-    wanted = FreeCAD.Rotation(AXES[axis], turn)
+    home = offset.Base.Length <= ORIGIN_TOLERANCE and offset.Rotation.isSame(FreeCAD.Rotation(), 1e-9)
     for plane in workplanes_of(job):
-        rel = relative(wcs, plane.Placement)
-        if rel.Base.Length <= ORIGIN_TOLERANCE and rel.Rotation.isSame(wanted, 1e-9):
-            return plane
-    offset = FreeCAD.Placement(FreeCAD.Vector(), wanted)
+        if plane == wcs or not at_pose(plane) or (wcs is not None and not _follows(plane, wcs)):
+            continue
+        if not home and _fixture(plane) is None:  # at the job's own zero it may share its offset
+            fixture = next_fixture(job)
+            if fixture is None:
+                raise Refusal(
+                    "%s is already there, without a work offset of its own, and every work offset, "
+                    "%s to %s, is in use in %s." % (plane.Label, FIXTURES[0], FIXTURES[-1], job.Label)
+                )
+            PathWorkplane.ensureFixtureProperty(plane)
+            plane.Fixture = fixture
+        return plane
     fixture = next_fixture(job)
     if fixture is None:
         raise Refusal(
             "Every work offset, %s to %s, is in use in %s, and a new plane needs one of its own."
             % (FIXTURES[0], FIXTURES[-1], job.Label)
         )
+    frame = wcs.Placement if wcs is not None else FreeCAD.Placement()
     plane = PathWorkplane.createWorkplane(
         job,
-        label=_unique_label(job.Document, "%s %s" % (job.Label, turn_label(turn, axis))),
-        placement=wcs.Placement.multiply(offset),
+        label=_unique_label(job.Document, "%s %s" % (job.Label, stem)),
+        placement=frame.multiply(offset),
     )
-    plane.AttachmentSupport = [(wcs, "")]
-    plane.MapMode = "ObjectXY"
-    plane.AttachmentOffset = offset
+    if wcs is not None:
+        plane.AttachmentSupport = [(wcs, "")]
+        plane.MapMode = "ObjectXY"
+        plane.AttachmentOffset = offset
     plane.Fixture = fixture
     job.Document.recompute()
     return plane
+
+
+def index_plane(job, degrees, axis="X"):
+    """job's work plane turned degrees about its WCS's X (an A axis) or Y (a B axis), with
+    the WCS origin and a work offset of its own, the next the job does not use (next_fixture).
+    It is attached to the WCS, so it follows it. The WCS itself for 0; an
+    existing plane with that turn is reused."""
+    wcs = wcs_of(job)
+    if wcs is None:
+        raise Refusal("Set %s's WCS first: index planes turn about its axes." % job.Label)
+    turn = _turn(degrees)
+    if turn == 0.0:
+        return wcs
+    wanted = FreeCAD.Placement(FreeCAD.Vector(), FreeCAD.Rotation(AXES[axis], turn))
+    return _place_index(job, wcs, wanted, turn_label(turn, axis))
 
 
 def faces_tool(chain, positions, tool_axis):
@@ -839,21 +882,11 @@ def plane_summary(job, op):
 # --- making a WCS from the selection -------------------------------------------------------
 
 
-def wcs_from_selection(doc, selection, job=None):
-    """Make the WCS the selection describes, and return (job, plane, created).
-
-    selection is FreeCADGui.Selection.getSelectionEx() or a list of objects with .Object
-    and .SubElementNames. It may hold:
-      - one work plane of a job: that plane becomes the job's WCS;
-      - a planar face of the job's model, plus at most one vertex (the origin) and one
-        straight edge (the X direction): a new work plane on the face;
-      - a vertex alone (and an edge, if you like): a new work plane parallel to the document's
-        XY at that vertex.
-    job, when given (the Job editor), is the job to set it on; otherwise a Job in the
-    selection, the job whose model was picked, or the document's only job."""
-    jobs = jobs_of(doc)
-    if not jobs:
-        raise Refusal("There is no CAM job in this document.")
+def _parse_selection(selection):
+    """(jobs, work planes, faces, vertices, edges) of a selection (FreeCADGui.Selection.
+    getSelectionEx() or a list of objects with .Object and .SubElementNames): the jobs and
+    work planes picked as objects, and the (object, sub-element name) of each face, vertex
+    and edge."""
     picked_jobs, planes, faces, vertices, edges = [], [], [], [], []
     for sel in selection:
         obj = sel.Object
@@ -872,6 +905,95 @@ def wcs_from_selection(doc, selection, job=None):
                 vertices.append((obj, sub))
             elif sub.startswith("Edge"):
                 edges.append((obj, sub))
+    return picked_jobs, planes, faces, vertices, edges
+
+
+def _round(shape):
+    """Whether a face or edge is a hole's or a boss's: a cylinder (its wall) or a cone (a
+    countersink, a chamfer); a circle or an arc (its rim), or an ellipse (the rim of a hole
+    meeting a face at a slant)."""
+    import Part
+
+    if isinstance(shape, Part.Face):
+        return isinstance(shape.Surface, (Part.Cylinder, Part.Cone))
+    if getattr(shape, "Degenerated", False):
+        return False  # a cone's apex, a sphere's pole: no curve at all
+    try:
+        curve = shape.Curve
+    except Exception:
+        return False
+    return isinstance(curve, (Part.Circle, Part.ArcOfCircle, Part.Ellipse, Part.ArcOfEllipse))
+
+
+def _anchors(faces, vertices, edges):
+    """The selected faces, vertices and edges by what they are for: (planar faces, the
+    plane's orientation; points, its origin: vertices, and holes and bosses, their round
+    faces and edges; straight edges, its X direction). A face neither planar nor round is
+    refused."""
+    import Path.Base.Util as PathUtil
+
+    planar, points, straight = [], [], []
+    for obj, sub in faces:
+        face = obj.Shape.getElement(sub)
+        if _round(face):
+            points.append((obj, sub))
+        elif PathUtil.isPlanarFace(face):
+            planar.append((obj, sub))
+        else:
+            raise Refusal(
+                "%s.%s is neither planar nor round: a plane needs a planar face, and its origin a "
+                "vertex, or a hole or boss (a round face or edge)." % (obj.Label, sub)
+            )
+    points.extend(vertices)
+    for obj, sub in edges:
+        (points if _round(obj.Shape.getElement(sub)) else straight).append((obj, sub))
+    return planar, points, straight
+
+
+def _point(obj, sub, on=None, up=None):
+    """The point a selected vertex stands for; a round edge's centre; for a round face (a hole,
+    a boss) the point where its axis meets the plane of on, a planar face (a hole's centre on
+    the face it is in, a boss's on the face it stands on), else the centre of its rim furthest
+    along up, the new plane's Z (the rim the tool comes to: a boss's top, a hole's mouth). A
+    face whose axis lies along the plane has no such point, and is refused."""
+    shape = obj.Shape.getElement(sub)
+    if sub.startswith("Vertex"):
+        return FreeCAD.Vector(shape.Point)
+    if sub.startswith("Edge"):
+        return FreeCAD.Vector(shape.Curve.Center)
+    centre = FreeCAD.Vector(shape.Surface.Center)
+    axis = FreeCAD.Vector(shape.Surface.Axis).normalize()
+    across = _face_normal(on) if on is not None else (up or Z)
+    if abs(axis.dot(across)) < 1e-6:
+        raise Refusal(
+            "%s.%s lies along the plane, so it gives no one point for the origin: pick one of its "
+            "round edges instead." % (obj.Label, sub)
+        )
+    if on is not None:
+        return centre + axis * ((on.CenterOfMass - centre).dot(across) / axis.dot(across))
+    rims = [FreeCAD.Vector(e.Curve.Center) for e in shape.Edges if _round(e)]
+    if not rims:  # rims of no simple shape: the face's ends along its axis
+        rims = [centre + axis * (v.Point - centre).dot(axis) for v in shape.Vertexes]
+    return max(rims, key=lambda end: end.dot(across))
+
+
+def wcs_from_selection(doc, selection, job=None):
+    """Make the WCS the selection describes, and return (job, plane, created).
+
+    selection is FreeCADGui.Selection.getSelectionEx() or a list of objects with .Object
+    and .SubElementNames. It may hold:
+      - one work plane of a job: that plane becomes the job's WCS;
+      - a planar face of the job's model, plus at most one point (the origin) and one
+        straight edge (the X direction): a new work plane on the face;
+      - a point alone (and an edge, if you like): a new work plane parallel to the document's
+        XY at that point.
+    A point is a vertex, or a hole or boss: its round edge or face (_point).
+    job, when given (the Job editor), is the job to set it on; otherwise a Job in the
+    selection, the job whose model was picked, or the document's only job."""
+    jobs = jobs_of(doc)
+    if not jobs:
+        raise Refusal("There is no CAM job in this document.")
+    picked_jobs, planes, faces, vertices, edges = _parse_selection(selection)
     if job is None and len(picked_jobs) == 1:
         job = picked_jobs[0]
 
@@ -885,32 +1007,152 @@ def wcs_from_selection(doc, selection, job=None):
         set_wcs(owner, plane)
         return owner, plane, False
 
-    if len(faces) > 1 or len(vertices) > 1 or len(edges) > 1 or not (faces or vertices):
+    planar, points, straight = _anchors(faces, vertices, edges)
+    if len(planar) > 1 or len(points) > 1 or len(straight) > 1 or not (planar or points):
         raise Refusal(HOWTO)
 
-    anchor = (faces or vertices)[0][0]
+    anchor = (planar or points)[0][0]
     if job is None:
         job = _job_for(jobs, anchor)
-    base = sub = None
-    if faces:
-        obj, sub = faces[0]
+    base = sub = face = None
+    if planar:
+        obj, sub = planar[0]
         base = to_job_model(job, obj)
         if base is None:
             raise Refusal("%s is not part of %s's model." % (obj.Label, job.Label))
         import Path.Base.Util as PathUtil
 
-        if not PathUtil.isPlanarFace(base.Shape.getElement(sub)):
+        face = base.Shape.getElement(sub)
+        if not PathUtil.isPlanarFace(face):
             raise Refusal("%s.%s is not planar: a WCS needs a planar face." % (obj.Label, sub))
-    origin = None
-    if vertices:
-        obj, name = vertices[0]
-        origin = FreeCAD.Vector(obj.Shape.getElement(name).Point)
+    origin = _point(*points[0], on=face) if points else None
     xdir = None
-    if edges:
-        obj, name = edges[0]
+    if straight:
+        obj, name = straight[0]
         xdir = _edge_direction(obj.Shape.getElement(name), origin)
     plane = create_wcs(job, base, sub, origin, xdir)
     return job, plane, True
+
+
+PLANE_HOWTO = (
+    "Select a planar face of the job's model (plus a point for the origin, a vertex, a hole or "
+    "boss (its round edge or face) or a work plane such as the WCS, and an edge for the X "
+    "direction, if you like), or a point alone for a plane parallel to the WCS there."
+)
+
+
+def _face_normal(face):
+    u0, u1, v0, v1 = face.ParameterRange
+    return face.normalAt((u0 + u1) / 2, (v0 + v1) / 2)
+
+
+def _shortest_turn(job, local):
+    """The Rotation that turns the WCS's Z the shortest way to local, a unit vector in the WCS's
+    axes. For a face an index about the WCS's X or Y brings up, that is the turn Add Index
+    Plane makes. A vector opposite the WCS's Z (within TILT_TOLERANCE, FreeCAD's own test for
+    a tilted plane) has no shortest way: it is half a turn about the job's index axis
+    (index_axis). One further off keeps its own turn, so the plane's Z stays the face's."""
+    if local.isEqual(-Z, TILT_TOLERANCE):
+        return FreeCAD.Rotation(AXES[index_axis(job)], 180.0)
+    return FreeCAD.Rotation(Z, local)
+
+
+def delta_label(turn, spin=0.0):
+    """How a plane's turn from the WCS is named, as Add Index Plane names its planes: Front,
+    Right, X+30°, Y-45°; "Tilt 32°" for a turn about neither X nor Y. turn is the Rotation that
+    tilts the WCS's Z to the plane's; for none, "Z+90°" if the plane is only spun that far
+    about its Z (spin), else "Plane"."""
+    if FreeCAD.Placement(FreeCAD.Vector(), turn).isIdentity(1e-9):
+        spin = _turn(spin)
+        return "Z%+g°" % spin if spin else "Plane"
+    axis, angle = turn.Axis, math.degrees(turn.Angle)
+    for name in ("X", "Y"):
+        if axis.isEqual(AXES[name], 1e-6):
+            return turn_label(angle, name)
+        if axis.isEqual(-AXES[name], 1e-6):
+            return turn_label(-angle, name)
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, turn.multVec(Z).dot(Z)))))
+    return "Tilt %g°" % round(tilt, 3)
+
+
+def plane_from_selection(doc, selection, job=None, at_wcs=False):
+    """A new work plane of job from the selection, as wcs_from_selection makes the WCS but
+    not made the WCS, and built as Add Index Plane builds its planes (_place_index): attached
+    to the WCS, the delta from it (origin and turn) its attachment offset, named by that turn,
+    on a work offset of its own, the next the job does not use. Its axes are the WCS's, tilt
+    included (the document's axes for a job without a WCS). Returns (job, plane).
+
+    selection is FreeCADGui.Selection.getSelectionEx() or a list of objects with .Object
+    and .SubElementNames. It may hold:
+      - a planar face of the job's model, plus at most one point for the origin and one
+        straight edge (the X direction): a plane on the face, its Z the face's normal, its X
+        the edge's (pointing away from the origin picked), else the WCS's X after the WCS is
+        turned the shortest way to face the tool to that face (_shortest_turn);
+      - a point alone (and an edge, if you like): a plane parallel to the WCS at that point,
+        its X turned to the edge.
+    A point is a vertex, a hole or a boss (its round edge or face: _point), or a work plane of
+    job selected as an object, for its origin. Without a point, the origin is the face's
+    centre, or, with at_wcs, the WCS's origin (the document's for a job without a WCS). On the
+    WCS's origin, picked or with at_wcs, the plane is the one Add Index Plane makes for that
+    turn. The same selection again gives the same plane. job, when given (the Job editor), is
+    the job to add it to; otherwise a Job in the selection, the job whose model was picked, or
+    the document's only job."""
+    jobs = jobs_of(doc)
+    if not jobs:
+        raise Refusal("There is no CAM job in this document.")
+    picked_jobs, planes, faces, vertices, edges = _parse_selection(selection)
+    if job is None and len(picked_jobs) == 1:
+        job = picked_jobs[0]
+    planar, points, straight = _anchors(faces, vertices, edges)
+    origins = points + planes
+    if len(planar) > 1 or len(straight) > 1 or len(origins) > 1 or not (planar or origins):
+        raise Refusal(PLANE_HOWTO)
+
+    if job is None:
+        if planar or points:
+            job = _job_for(jobs, (planar or points)[0][0])
+        else:
+            job = plane_owner(planes[0])
+    for picked in planes:
+        owner = plane_owner(picked)
+        if owner != job:
+            raise Refusal("%s is a work plane of %s, not of %s." % (picked.Label, owner.Label, job.Label))
+    wcs = wcs_of(job)
+    frame = wcs.Placement if wcs is not None else FreeCAD.Placement()
+    face = None
+    if planar:
+        obj, sub = planar[0]
+        base = to_job_model(job, obj)
+        if base is None:
+            raise Refusal("%s is not part of %s's model." % (obj.Label, job.Label))
+        import Path.Base.Util as PathUtil
+
+        face = base.Shape.getElement(sub)
+        if not PathUtil.isPlanarFace(face):
+            raise Refusal("%s.%s is not planar: a work plane needs a planar face." % (obj.Label, sub))
+    origin = None
+    if points:  # with no face, a hole's or boss's rim the tool comes to along the WCS's Z
+        origin = _point(*points[0], on=face, up=frame.Rotation.multVec(Z))
+    elif planes:
+        origin = FreeCAD.Vector(planes[0].Placement.Base)
+    elif face is not None and at_wcs:
+        origin = FreeCAD.Vector(frame.Base)
+    xdir = None
+    if straight:  # away from the origin picked; for the face's centre, as Setup's, the edge's own way
+        obj, name = straight[0]
+        xdir = _edge_direction(obj.Shape.getElement(name), origin)
+
+    normal = Z  # in the WCS's axes: a point alone leaves the WCS's Z
+    if face is not None:
+        normal = frame.Rotation.inverted().multVec(_face_normal(face))
+        if origin is None:
+            origin = face.CenterOfMass
+    turn = _shortest_turn(job, normal)
+    spin = 0.0
+    if xdir is not None:  # the edge's angle about the plane's Z, from where the turn leaves X
+        spin = _angle_in(FreeCAD.Placement(FreeCAD.Vector(), turn), frame.Rotation.inverted().multVec(xdir))
+    offset = FreeCAD.Placement(frame.inverse().multVec(origin), turn.multiply(FreeCAD.Rotation(Z, spin)))
+    return job, _place_index(job, wcs, offset, delta_label(turn, spin))
 
 
 def _job_for(jobs, obj):

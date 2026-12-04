@@ -493,7 +493,7 @@ def _post(m):
                 item.data["placed"] = True  # a legacy-style getPathWithPlacement() adds nothing
             if index is not None:
                 offset_lines(self, result, index[0])
-            elif strategy is not None and strategy.value == "dwo":
+            elif strategy is not None and strategy.value in ("dwo", "post_transform"):
                 index_lines(self, result)
             return result
 

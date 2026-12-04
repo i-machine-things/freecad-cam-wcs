@@ -118,7 +118,8 @@ def main():
                 tabs.setCurrentIndex(i)
     settle(10)
     check("it shows the job's WCS", row.combo.currentText() == wcs.Label, row.combo.currentText())
-    check("and what is on it", row.status.text().startswith("%s is the WCS: 2 operations" % wcs.Label), row.status.text())
+    check("and no text while nothing is wrong", row.status.isHidden() and not row.status.text(), row.status.text())
+    check("nor an explanation line", panel.form.findChild(QtGui.QLabel, "camWcsHint") is None)
     shot(row.group, "editor-row.png")
     shot(mw, "editor-window.png")
 
@@ -224,7 +225,7 @@ def main():
     # 3.5D: the Workplan's plane column and row, and the simulator one index position at a time
     from common import build_indexed
 
-    job4, _, wcs4, top4, front4, back4 = build_indexed(doc)
+    job4, m4, wcs4, top4, front4, back4 = build_indexed(doc)
     FreeCADGui.ActiveDocument.setEdit(job4)
     settle(30)
     panel = job4.ViewObject.Proxy.taskPanel
@@ -309,7 +310,7 @@ def main():
         model.wcs_of(job4) == front_plane
         and (top4.Workplane, front4.Workplane, back4.Workplane) == (wcs4, front_plane, back_plane)
         and (wcs4.Fixture, front_plane.Fixture) == ("G55", "")
-        and "Make Indexed WCS the WCS again" in planes.status.text(),
+        and planes.status.isHidden() and not planes.status.text(),
         planes.status.text(),
     )
     tree.setCurrentItem(tree.topLevelItem(0))  # an operation on the old WCS
@@ -334,27 +335,46 @@ def main():
         planes.status.text(),
     )
     check("the index axis is X for a job without a B axis", planes.axis.currentData() == "X")
+    back_plane.Fixture = ""  # lost its work offset, with three operations on it
+    planes.fill_column()
+    lost = listed()
+    planes.angle.setValue(-90)
+    planes.add.click()
+    settle(20)
+    check(
+        "Add Index Plane at a plane in use without a work offset gives it the next one, and its "
+        "operations' Plane column says so",
+        back_plane.Fixture == "G56" and "G56" not in lost[0]
+        and listed() == ["Indexed Back (X-90°, G56)"] * 3 and planes.status.isHidden(),
+        "%s %s -> %s" % (back_plane.Fixture, lost, listed()),
+    )
     planes.angle.setValue(45)
     planes.add.click()
     settle(20)
     check(
         "Add Index Plane makes one turned 45 degrees, on the next work offset",
-        planes.combo.currentText() == "Indexed X+45°" and "G57" in planes.status.text(),
+        planes.combo.currentText() == "Indexed X+45°" and planes.offset.currentText() == "G57"
+        and planes.status.isHidden(),
         planes.status.text(),
     )
     added = doc.getObject(planes.combo.currentData() or "")
     check("and shows it", added is not None and added.ViewObject.Visibility, added.Label if added else "none")
+
     planes.combo.setCurrentIndex(planes.combo.findData(back_plane.Name))
     settle(5)
     check("the work offset shows the plane's", planes.offset.currentText() == "G56", planes.offset.currentText())
     planes.offset_picked("G54")
     check(
         "G54, the WCS's (B0), is refused for it",
-        back_plane.Fixture == "G56" and "home position" in planes.status.text(),
+        back_plane.Fixture == "G56" and "home position" in planes.status.text() and not planes.status.isHidden(),
         planes.status.text(),
     )
     planes.offset_picked("G58")
-    check("a free one is set", back_plane.Fixture == "G58" and planes.offset.currentText() == "G58", planes.status.text())
+    check(
+        "a free one is set, and the message goes",
+        back_plane.Fixture == "G58" and planes.offset.currentText() == "G58" and planes.status.isHidden(),
+        planes.status.text(),
+    )
     planes.combo.setCurrentIndex(planes.combo.findData(front_plane.Name))
     planes.make.click()
     settle(20)
@@ -363,6 +383,114 @@ def main():
         model.wcs_of(job4) == front_plane and front_plane.Fixture == "" and planes.offset.currentText() == "G54",
         planes.status.text(),
     )
+
+    from common import faces_facing
+
+    check(
+        "the Workplan tab has no axis box: a plane from the selection takes its axes from the WCS",
+        not hasattr(planes, "faceAxis") and planes.fromSelection.text() == "New from Selection"
+        and planes.atWcs.text() == "Origin at the WCS origin" and not planes.atWcs.isChecked(),
+    )
+    before_planes = len(model.workplanes_of(job4))
+    far = max(m4.Shape.Vertexes, key=lambda v: (v.Point - front_plane.Placement.Base).Length).Point
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, vertex(m4, far))
+    planes.fromSelection.click()
+    settle(20)
+    selplane = doc.getObject(planes.combo.currentData() or "")
+    check(
+        "New from Selection: a vertex makes a plane at it with the WCS's tilt (the WCS is turned a quarter from "
+        "the document's axes), on the next work offset, and the WCS stays",
+        selplane is not None
+        and len(model.workplanes_of(job4)) == before_planes + 1
+        and model.wcs_of(job4) == front_plane
+        and selplane.Placement.Rotation.isSame(front_plane.Placement.Rotation, 1e-9)
+        and not selplane.Placement.Rotation.isSame(FreeCAD.Rotation(), 1e-3)
+        and (selplane.Placement.Base - far).Length < 1e-6
+        and selplane.AttachmentSupport[0][0] == front_plane
+        and selplane.Label == "Indexed Plane"
+        and selplane.Fixture == "G59" and planes.offset.currentText() == "G59" and planes.status.isHidden(),
+        planes.status.text(),
+    )
+    check("and shows it", selplane is not None and selplane.ViewObject.Visibility)
+    row = panel._camWcsRow
+    check(
+        "the Setup tab's WCS box lists it too",
+        selplane is not None and row.combo.findData(selplane.Name) >= 0,
+        [row.combo.itemText(i) for i in range(row.combo.count())],
+    )
+    selplane_name = selplane.Name if selplane else ""
+    FreeCADGui.Selection.clearSelection()
+    far_end = faces_facing(m4, FreeCAD.Vector(1, 0, 0))[0]
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    planes.fromSelection.click()
+    settle(20)
+    faceplane = doc.getObject(planes.combo.currentData() or "")
+    z, x = FreeCAD.Vector(0, 0, 1), FreeCAD.Vector(1, 0, 0)
+    turned_x = front_plane.Placement.Rotation.multVec(FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90).multVec(x))
+    check(
+        "a face: Z its normal, X the WCS's X turned the shortest way to it; another work offset, the WCS stays",
+        faceplane is not None
+        and faceplane != selplane
+        and len(model.workplanes_of(job4)) == before_planes + 2
+        and model.wcs_of(job4) == front_plane
+        and faceplane.Placement.Rotation.multVec(z).isEqual(x, 1e-6)
+        and faceplane.Placement.Rotation.multVec(x).isEqual(turned_x, 1e-6)
+        and faceplane.Fixture not in ("", selplane.Fixture),
+        "%s %s" % (planes.status.text(), faceplane.Placement if faceplane else None),
+    )
+    check(
+        "like an index plane, it is attached to the WCS with the delta angle from it (a quarter about Y) as its "
+        "offset, and named by it: Right",
+        faceplane is not None
+        and faceplane.MapMode == "ObjectXY" and faceplane.AttachmentSupport[0][0] == front_plane
+        and faceplane.AttachmentOffset.Rotation.isSame(FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90), 1e-9)
+        and faceplane.Label == "Indexed Right" and planes.status.isHidden(),
+        "%s %s" % (faceplane.Label if faceplane else None, faceplane.AttachmentOffset if faceplane else None),
+    )
+    faceplane_name = faceplane.Name if faceplane else ""
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    FreeCADGui.Selection.addSelection(doc.Name, front_plane.Name)  # the WCS, picked in the tree
+    planes.fromSelection.click()
+    settle(20)
+    centred = doc.getObject(planes.combo.currentData() or "")
+    quarter_y = FreeCAD.Placement(FreeCAD.Vector(), FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90))
+    check(
+        "the face with the WCS picked in the tree: a plane on the WCS's origin turned to the face, as Add Index "
+        "Plane makes it",
+        centred is not None and centred not in (faceplane, selplane, front_plane)
+        and centred.AttachmentSupport[0][0] == front_plane and centred.AttachmentOffset.isSame(quarter_y, 1e-9)
+        and (centred.Placement.Base - front_plane.Placement.Base).Length < 1e-6
+        and len(model.workplanes_of(job4)) == before_planes + 3,
+        "%s %s" % (planes.status.text(), centred.AttachmentOffset if centred else None),
+    )
+    centred_name = centred.Name if centred else ""
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.Selection.addSelection(doc.Name, m4.Name, far_end)
+    planes.atWcs.setChecked(True)
+    planes.fromSelection.click()
+    settle(20)
+    planes.atWcs.setChecked(False)
+    check(
+        "the face alone with Origin at the WCS origin ticked: that plane, already there",
+        planes.combo.currentData() == centred_name and len(model.workplanes_of(job4)) == before_planes + 3
+        and planes.status.isHidden(),
+        planes.status.text(),
+    )
+    FreeCADGui.Selection.clearSelection()
+    planes.fromSelection.click()
+    settle(5)
+    check(
+        "nothing selected: it says what to select",
+        "Select a planar face" in planes.status.text() and not planes.status.isHidden(),
+        planes.status.text(),
+    )
+    planes.combo.setCurrentIndex(planes.combo.findData(front_plane.Name))  # the WCS: nothing to do
+    planes.make.click()
+    settle(5)
+    check("the next thing that goes right takes the message away", planes.status.isHidden(), planes.status.text())
+
     shot(panel.form, "workplan-offsets.png")
     panel.reject()
     settle(20)
@@ -371,6 +499,9 @@ def main():
         top4.Workplane == wcs4
         and front4.Workplane.Label == "Indexed Front"
         and not doc.getObjectsByLabel("Indexed X+45°")
+        and doc.getObject(selplane_name) is None
+        and doc.getObject(faceplane_name) is None
+        and doc.getObject(centred_name) is None
         and back_plane.Fixture == "G56"
         and front_plane.Fixture == "G55"
         and model.wcs_of(job4) == wcs4,
