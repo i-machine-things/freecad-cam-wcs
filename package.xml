@@ -2,7 +2,7 @@
 <package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
   <name>CAM WCS</name>
   <description>Work coordinate systems for the CAM workbench: make one of a job's work planes its WCS and the part stays where it is. Op1 and Op2 of a part become two jobs on the same model, each posted from its own program zero.</description>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <date>2026-11-28</date>
   <freecadmin>26.3.0</freecadmin>
   <maintainer email="allann2020@gmail.com">Allan Noble</maintainer>
