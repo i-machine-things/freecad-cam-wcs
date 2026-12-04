@@ -335,6 +335,19 @@ def main():
         planes.status.text(),
     )
     check("the index axis is X for a job without a B axis", planes.axis.currentData() == "X")
+    back_plane.Fixture = ""  # lost its work offset, with three operations on it
+    planes.fill_column()
+    lost = listed()
+    planes.angle.setValue(-90)
+    planes.add.click()
+    settle(20)
+    check(
+        "Add Index Plane at a plane in use without a work offset gives it the next one, and its "
+        "operations' Plane column says so",
+        back_plane.Fixture == "G56" and "G56" not in lost[0]
+        and listed() == ["Indexed Back (X-90°, G56)"] * 3 and planes.status.isHidden(),
+        "%s %s -> %s" % (back_plane.Fixture, lost, listed()),
+    )
     planes.angle.setValue(45)
     planes.add.click()
     settle(20)

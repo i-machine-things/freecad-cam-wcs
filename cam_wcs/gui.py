@@ -429,6 +429,7 @@ class WorkplanPlanes:
             return
         self.fill(select=plane)
         self.show_offset()
+        self.fill_column()  # a reused plane may have just been given a work offset
         row = getattr(self.panel, "_camWcsRow", None)
         if row is not None:
             row.fill()
@@ -445,6 +446,7 @@ class WorkplanPlanes:
             return
         self.fill(select=plane)
         self.show_offset()
+        self.fill_column()
         row = getattr(self.panel, "_camWcsRow", None)
         if row is not None:
             row.fill()  # the WCS box on the Setup tab lists the new plane too
