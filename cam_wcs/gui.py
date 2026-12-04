@@ -11,13 +11,19 @@ COMMAND = "CamWcs_Set"
 TITLE = "WCS"
 
 
+def problem(label, text=""):
+    """A panel's status line: what is wrong, and hidden while nothing is."""
+    label.setText(text)
+    label.setVisible(bool(text))
+
+
 def describe(job):
-    """One line on job's WCS, for the Job editor."""
+    """One line on job's WCS, for the Report view after the WCS button."""
     import Path.Base.Util as PathUtil
 
     wcs = model.wcs_of(job)
     if wcs is None:
-        return "No WCS: the job is posted from the document's origin, as FreeCAD does."
+        return "%s has no WCS." % job.Label
     ops = [
         item
         for item in job.Operations.Group
@@ -117,25 +123,18 @@ class JobEditorRow:
             "face) and an edge for the X direction, or a point alone for a WCS parallel to the\n"
             "document's XY there."
         )
-        hint = QtGui.QLabel(
-            "Program zero is the WCS origin and the machine's Z its +Z; the part stays where it "
-            "is. Operations on the WCS, or on work planes parallel to it, post as 3-axis code."
-        )
-        hint.setWordWrap(True)
-        hint.setObjectName("camWcsHint")
         self.status = QtGui.QLabel()
         self.status.setWordWrap(True)
         self.status.setObjectName("camWcsStatus")
         grid.addWidget(QtGui.QLabel("WCS"), 0, 0)
         grid.addWidget(self.combo, 0, 1)
         grid.addWidget(self.create, 0, 2)
-        grid.addWidget(hint, 1, 0, 1, 3)
-        grid.addWidget(self.status, 2, 0, 1, 3)
+        grid.addWidget(self.status, 1, 0, 1, 3)
         grid.setColumnStretch(1, 1)
         layout.insertWidget(layout.indexOf(anchor), self.group)
 
         self.fill()
-        self.status.setText(describe(self.job))
+        problem(self.status)
         self.combo.currentIndexChanged.connect(self.picked)
         self.create.clicked.connect(self.make)
         panel._camWcsRow = self  # keep the widgets' Python side alive with the panel
@@ -157,9 +156,9 @@ class JobEditorRow:
         try:
             model.set_wcs(self.job, plane)
             self.job.Document.recompute()
-            self.status.setText(describe(self.job))
+            problem(self.status)
         except model.Refusal as e:
-            self.status.setText(str(e))
+            problem(self.status, str(e))
             self.fill()
         self.refresh_workplan()
 
@@ -170,10 +169,10 @@ class JobEditorRow:
             )
             self.job.Document.recompute()
         except model.Refusal as e:
-            self.status.setText(str(e))
+            problem(self.status, str(e))
             return
         self.fill()
-        self.status.setText(describe(self.job))
+        problem(self.status)
         self.refresh_workplan()
         FreeCADGui.Selection.clearSelection()
 
@@ -254,6 +253,7 @@ class WorkplanPlanes:
         self.status = QtGui.QLabel()
         self.status.setObjectName("camWcsPlaneStatus")
         self.status.setWordWrap(True)
+        problem(self.status)
         grid.addWidget(QtGui.QLabel("Plane"), 0, 0)
         grid.addWidget(self.combo, 0, 1, 1, 2)
         grid.addWidget(self.apply, 0, 3)
@@ -356,31 +356,26 @@ class WorkplanPlanes:
         if plane is None:
             return
         try:
-            word = model.set_offset(self.job, plane, text)
+            model.set_offset(self.job, plane, text)
         except model.Refusal as e:
-            self.status.setText(str(e))
+            problem(self.status, str(e))
             self.show_offset()
             return
         self.fill_column()
         self.show_offset()
-        self.status.setText("%s is on work offset %s." % (plane.Label, word or model.wcs_offset(self.job)))
+        problem(self.status)
 
     def make_wcs(self):
         plane = self.plane()
         if plane is None:
             return
-        old = model.wcs_of(self.job)
-        if plane == old:
-            self.status.setText("%s is the WCS already." % plane.Label)
+        if plane == model.wcs_of(self.job):
+            problem(self.status)
             return
-        import Path.Base.Util as PathUtil
-
-        moves = model.follows(self.job, plane)
-        on_old = [i for i in self.job.Operations.Group if getattr(PathUtil.baseOp(i), "Workplane", None) == old]
         try:
             model.make_wcs(self.job, plane)
         except model.Refusal as e:
-            self.status.setText(str(e))
+            problem(self.status, str(e))
             return
         self.job.Document.recompute()
         self.fill(select=plane)
@@ -389,18 +384,8 @@ class WorkplanPlanes:
         row = getattr(self.panel, "_camWcsRow", None)
         if row is not None:
             row.fill()
-            row.status.setText(describe(self.job))
-        done = "%s is the WCS: the home position (B0), on work offset %s." % (plane.Label, model.wcs_offset(self.job))
-        if old is not None and moves:
-            if on_old:
-                done += " The %d operation%s on %s moved to it." % (len(on_old), "" if len(on_old) == 1 else "s", old.Label)
-        elif old is not None:
-            word = model.normal_word(getattr(old, "Fixture", ""))
-            done += " Every operation kept its plane%s. Make %s the WCS again to undo." % (
-                ", and %s took work offset %s" % (old.Label, word) if word else "",
-                old.Label,
-            )
-        self.status.setText(done)
+            problem(row.status)
+        problem(self.status)
 
     def fill(self, select=None):
         wcs = model.wcs_of(self.job)
@@ -429,53 +414,41 @@ class WorkplanPlanes:
         name = self.combo.currentData()
         plane = self.job.Document.getObject(name) if name else None
         if not ops or plane is None:
-            self.status.setText("Select operations in the list, and a plane.")
+            problem(self.status, "Select operations in the list, and a plane.")
             return
-        changed = model.set_plane(ops, plane)
+        model.set_plane(ops, plane)
         self.job.Document.recompute()
         self.fill_column()
-        self.status.setText(
-            "%d operation%s put on %s." % (len(changed), "" if len(changed) == 1 else "s", plane.Label)
-        )
+        problem(self.status)
 
     def add_index_plane(self):
         try:
-            before = set(p.Name for p in model.workplanes_of(self.job))
             plane = model.index_plane(self.job, self.angle.value(), self.axis.currentData())
         except model.Refusal as e:
-            self.status.setText(str(e))
+            problem(self.status, str(e))
             return
         self.fill(select=plane)
         self.show_offset()
         row = getattr(self.panel, "_camWcsRow", None)
         if row is not None:
             row.fill()
-        made = plane.Name not in before
-        offset = (getattr(plane, "Fixture", "") or "").strip()
-        self.status.setText(
-            "%s %s%s." % (plane.Label, "made" if made else "is already there", ", on work offset %s" % offset if offset else "")
-        )
+        problem(self.status)
 
     def add_from_selection(self):
         try:
-            before = set(p.Name for p in model.workplanes_of(self.job))
             _, plane = model.plane_from_selection(
                 self.job.Document, FreeCADGui.Selection.getSelectionEx(), job=self.job, at_wcs=self.atWcs.isChecked()
             )
             self.job.Document.recompute()
         except model.Refusal as e:
-            self.status.setText(str(e))
+            problem(self.status, str(e))
             return
         self.fill(select=plane)
         self.show_offset()
         row = getattr(self.panel, "_camWcsRow", None)
         if row is not None:
             row.fill()  # the WCS box on the Setup tab lists the new plane too
-        made = plane.Name not in before
-        offset = (getattr(plane, "Fixture", "") or "").strip()
-        self.status.setText(
-            "%s %s%s." % (plane.Label, "made" if made else "is already there", ", on work offset %s" % offset if offset else "")
-        )
+        problem(self.status)
         FreeCADGui.Selection.clearSelection()
 
 

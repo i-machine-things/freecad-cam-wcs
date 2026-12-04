@@ -118,7 +118,8 @@ def main():
                 tabs.setCurrentIndex(i)
     settle(10)
     check("it shows the job's WCS", row.combo.currentText() == wcs.Label, row.combo.currentText())
-    check("and what is on it", row.status.text().startswith("%s is the WCS: 2 operations" % wcs.Label), row.status.text())
+    check("and no text while nothing is wrong", row.status.isHidden() and not row.status.text(), row.status.text())
+    check("nor an explanation line", panel.form.findChild(QtGui.QLabel, "camWcsHint") is None)
     shot(row.group, "editor-row.png")
     shot(mw, "editor-window.png")
 
@@ -309,7 +310,7 @@ def main():
         model.wcs_of(job4) == front_plane
         and (top4.Workplane, front4.Workplane, back4.Workplane) == (wcs4, front_plane, back_plane)
         and (wcs4.Fixture, front_plane.Fixture) == ("G55", "")
-        and "Make Indexed WCS the WCS again" in planes.status.text(),
+        and planes.status.isHidden() and not planes.status.text(),
         planes.status.text(),
     )
     tree.setCurrentItem(tree.topLevelItem(0))  # an operation on the old WCS
@@ -339,7 +340,8 @@ def main():
     settle(20)
     check(
         "Add Index Plane makes one turned 45 degrees, on the next work offset",
-        planes.combo.currentText() == "Indexed X+45°" and "G57" in planes.status.text(),
+        planes.combo.currentText() == "Indexed X+45°" and planes.offset.currentText() == "G57"
+        and planes.status.isHidden(),
         planes.status.text(),
     )
     added = doc.getObject(planes.combo.currentData() or "")
@@ -351,11 +353,15 @@ def main():
     planes.offset_picked("G54")
     check(
         "G54, the WCS's (B0), is refused for it",
-        back_plane.Fixture == "G56" and "home position" in planes.status.text(),
+        back_plane.Fixture == "G56" and "home position" in planes.status.text() and not planes.status.isHidden(),
         planes.status.text(),
     )
     planes.offset_picked("G58")
-    check("a free one is set", back_plane.Fixture == "G58" and planes.offset.currentText() == "G58", planes.status.text())
+    check(
+        "a free one is set, and the message goes",
+        back_plane.Fixture == "G58" and planes.offset.currentText() == "G58" and planes.status.isHidden(),
+        planes.status.text(),
+    )
     planes.combo.setCurrentIndex(planes.combo.findData(front_plane.Name))
     planes.make.click()
     settle(20)
@@ -390,7 +396,7 @@ def main():
         and (selplane.Placement.Base - far).Length < 1e-6
         and selplane.AttachmentSupport[0][0] == front_plane
         and selplane.Label == "Indexed Plane"
-        and "G59" in planes.status.text(),
+        and selplane.Fixture == "G59" and planes.offset.currentText() == "G59" and planes.status.isHidden(),
         planes.status.text(),
     )
     check("and shows it", selplane is not None and selplane.ViewObject.Visibility)
@@ -426,7 +432,7 @@ def main():
         faceplane is not None
         and faceplane.MapMode == "ObjectXY" and faceplane.AttachmentSupport[0][0] == front_plane
         and faceplane.AttachmentOffset.Rotation.isSame(FreeCAD.Rotation(FreeCAD.Vector(0, 1, 0), 90), 1e-9)
-        and faceplane.Label == "Indexed Right" and faceplane.Label in planes.status.text(),
+        and faceplane.Label == "Indexed Right" and planes.status.isHidden(),
         "%s %s" % (faceplane.Label if faceplane else None, faceplane.AttachmentOffset if faceplane else None),
     )
     faceplane_name = faceplane.Name if faceplane else ""
@@ -443,7 +449,7 @@ def main():
         centred is not None and centred not in (faceplane, selplane, front_plane)
         and centred.AttachmentSupport[0][0] == front_plane and centred.AttachmentOffset.isSame(quarter_y, 1e-9)
         and (centred.Placement.Base - front_plane.Placement.Base).Length < 1e-6
-        and "made" in planes.status.text(),
+        and len(model.workplanes_of(job4)) == before_planes + 3,
         "%s %s" % (planes.status.text(), centred.AttachmentOffset if centred else None),
     )
     centred_name = centred.Name if centred else ""
@@ -455,13 +461,22 @@ def main():
     planes.atWcs.setChecked(False)
     check(
         "the face alone with Origin at the WCS origin ticked: that plane, already there",
-        planes.combo.currentData() == centred_name and "is already there" in planes.status.text(),
+        planes.combo.currentData() == centred_name and len(model.workplanes_of(job4)) == before_planes + 3
+        and planes.status.isHidden(),
         planes.status.text(),
     )
     FreeCADGui.Selection.clearSelection()
     planes.fromSelection.click()
     settle(5)
-    check("nothing selected: it says what to select", "Select a planar face" in planes.status.text(), planes.status.text())
+    check(
+        "nothing selected: it says what to select",
+        "Select a planar face" in planes.status.text() and not planes.status.isHidden(),
+        planes.status.text(),
+    )
+    planes.combo.setCurrentIndex(planes.combo.findData(front_plane.Name))  # the WCS: nothing to do
+    planes.make.click()
+    settle(5)
+    check("the next thing that goes right takes the message away", planes.status.isHidden(), planes.status.text())
 
     shot(panel.form, "workplan-offsets.png")
     panel.reject()
