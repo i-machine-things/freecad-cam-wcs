@@ -17,7 +17,7 @@ definitions and post-processors. This is what changes:
 
 | | FreeCAD 26.3 on its own | With CAM WCS |
 |---|---|---|
-| Program zero | The document's origin and axes. To cut a part from the bottom, or clamped at an angle, you move and turn the job's model until that face is on top, at the origin (the model's placement, or Setup > Layout > Origin & Alignment). | One of the job's work planes, its WCS. The part never moves, and each job has its own. |
+| Program zero | Each operation's work plane, with the model left where it is. Posted without a machine (the Post command), an operation runs from its plane's origin; on a machine that tilts the work plane itself (TWP), so does one on a tilted plane. Otherwise, on a machine, it runs from the document's origin, or is refused (see the rows below). | One of the job's work planes, its WCS, whichever way the job is posted. Each job has its own. |
 | An operation on a flipped or tilted work plane, on a 3-axis machine | Refused. | Posted as plain 3-axis code from the WCS, when the plane is the WCS or parallel to it. A plane tilted to the WCS still needs rotary axes, so a 3-axis machine refuses it. |
 | An operation on a plane parallel to the table, with an origin of its own (a second vise) | Posted in the document's coordinates, under the plane's Fixture. | Posted from the plane's own origin, under its Fixture. |
 | The CAM Simulator | Cuts down the document's Z. | Shows each job as it sits on the machine. |
@@ -162,6 +162,14 @@ FreeCAD 26.3's **Machine Editor**:
   offset's zero has to lie on the rotary axis. Only posts that can write it accept it (in
   FreeCAD 26.3, LinuxCNC's); the others refuse it, as FreeCAD does.
 
+Not declared or post transform, on a control without DWO or TWP: post transform needs every
+work offset's zero on the rotary's center line, as on a 4th axis zeroed on its center. When the
+part sits off the center line, as it often must on a large table, use Not declared: set G54 on
+the part with the rotary at 0, and set each face's work offset at the machine, either by
+touching off that face once it is indexed or by computing it from G54 and the machine's center
+of rotation (a macro on the control can do it). The program then needs no center of rotation
+at all.
+
 Before each index comes the machine's **Pre-Rotary Move**, which should clear the tool before
 the table turns: FreeCAD's Haas post writes `G53 G0 Z0`. After the index line comes the
 machine's **Post-Rotary Move**, if it has one: clamping the table's brake, say. FreeCAD wraps
@@ -246,8 +254,9 @@ faces. The examples are for a B axis; for an A axis read X for Y.
 - Needs FreeCAD 26.3. CAM WCS hooks into the CAM workbench's post-processor, simulator and Job
   editor. If a later FreeCAD changes them so that a hook can't be applied, posting a job with a
   WCS is refused rather than posted from the wrong zero.
-- In FreeCAD without CAM WCS, a document with WCS jobs is posted from the document's origin.
-  Share such documents with the add-on.
+- In FreeCAD without CAM WCS, a job's WCS is just one of its work planes, and the job posts as
+  FreeCAD posts work planes (see the table above): for most machines, from the document's
+  origin. Share such documents with the add-on.
 - Legacy post-processors (the `_legacy` ones) can't select a plane's own Fixture, so they
   refuse operations on parallel planes with their own origin.
 - A job without a machine (Job editor, Output tab) is posted the older way in FreeCAD 26.3,
