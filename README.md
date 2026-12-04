@@ -157,8 +157,10 @@ FreeCAD 26.3's **Machine Editor**:
   and the control moves the work offset's zero about its center of rotation; every work
   offset is set with the rotary at 0. FreeCAD's Haas post writes `G255`/`G254` around each
   index. A plane without a work offset of its own is cut from the WCS's zero.
-- **Tilted work plane (TWP)** (Fanuc G68.2, Haas G268) posts as FreeCAD writes it. **Post
-  transform** is refused, as FreeCAD refuses it.
+- **Tilted work plane (TWP)** (Fanuc G68.2, Haas G268) posts as FreeCAD writes it.
+- **Post transform** posts as DWO does, without the control following the table: each work
+  offset's zero has to lie on the rotary axis. Only posts that can write it accept it (in
+  FreeCAD 26.3, LinuxCNC's); the others refuse it, as FreeCAD does.
 
 Before each index comes the machine's **Pre-Rotary Move**, which should clear the tool before
 the table turns: FreeCAD's Haas post writes `G53 G0 Z0`. After the index line comes the

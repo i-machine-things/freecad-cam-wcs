@@ -1306,7 +1306,31 @@ def main():
     twp = post(job4, "haas", fourth(RotationStrategy.TWP))
     check("TWP posts as FreeCAD writes it: the plane declared to the control", "G268" in twp)
     message = refusal_of(job4, "haas", fourth(RotationStrategy.POST_TRANSFORM)) or ""
-    check("post transform stays refused, as FreeCAD refuses it", "post-transform" in message, message[:120])
+    check(
+        "post transform: a post that cannot write it refuses, as FreeCAD's does",
+        "POST_TRANSFORM" in message,
+        message[:120],
+    )
+    transform = post(job4, "linuxcnc", fourth(RotationStrategy.POST_TRANSFORM))
+    open(os.path.join(OUT, "indexed-post-transform.ngc"), "w").write(transform)
+    got_t = indexed(transform, labels4)
+    check(
+        "post transform on a post that writes it (LinuxCNC): each index one line, the angles DWO posts",
+        index_moves(transform) == index_moves(haas_dwo),
+        str(index_moves(transform)),
+    )
+    check(
+        "and each face from its own zero, as DWO",
+        all(near(bounds(got_t[k][1]), bounds(got[k])) for k in labels4),
+        str({k: bounds(got_t[k][1]) for k in got_t}),
+    )
+    unhooked_t = unhooked_post(job4, lambda j: post(j, "linuxcnc", fourth(RotationStrategy.POST_TRANSFORM)))
+    turns = [line for line in unhooked_t.splitlines() if line.startswith("G0 A")]
+    check(
+        "(FreeCAD alone gives the back face the front's turn there, A-90: the half turn CAM WCS checks)",
+        turns[-1:] == ["G0 A-90.000"] and index_moves(transform)[-1].endswith("A%.3f" % min(a_back)),
+        "%s / %s" % (turns, index_moves(transform)),
+    )
 
     # --- work offsets as the Workplan tab sets them -------------------------------------------
     def offset_refusal(plane, word):

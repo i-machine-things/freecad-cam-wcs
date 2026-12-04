@@ -289,8 +289,8 @@ def index_mode(strategy):
     post reads it: None without rotary axes):
       "offsets"     None, or no rotary: each plane's work offset holds the rotary's position
                     and the plane's zero, set at the machine; every index is G0 G55 B0;
-      "programmed"  DWO or TWP (post transform is refused, as FreeCAD refuses it): the post
-                    positions the rotary from the WCS, as FreeCAD does."""
+      "programmed"  DWO, TWP or post transform (refused by the posts that cannot write it):
+                    the post positions the rotary from the WCS, as FreeCAD does."""
     value = getattr(strategy, "value", strategy)
     return "offsets" if value in (None, "none") else "programmed"
 
