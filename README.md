@@ -42,14 +42,17 @@ A job without a WCS is posted exactly as FreeCAD posts it.
    For Z0 on top of the stock, set **Selection Target** to **Stock** and select the stock's top
    face instead, and a corner of it for the origin if you like. That WCS is attached to the
    face, so it stays on top when the stock gets taller or shorter.
+
+   ![The WCS row in the Job editor](docs/images/wcs-row.png)
+
    To center the stock on the part first, use **Center Stock XYZ on Model** or **Center Stock
    XY on Model**: with the target on Stock, they replace FreeCAD's **Center in Stock** buttons.
    They move the stock and leave the part where it is. A stock made from the model's bounding
    box keeps its size: the extents on each side of the model become their average. A WCS on
-   the stock moves with it, corner and all. An In-process Stock is not moved: it is where the job before left
-   the material.
+   the stock moves with it, corner and all. An In-process Stock is not moved: it is where the
+   job before left the material.
 
-   ![The WCS row in the Job editor](docs/images/wcs-row.png)
+   ![Origin & Alignment with the Selection Target on Stock](docs/images/center-stock.png)
 
    The **WCS** button in the CAM toolbar, next to **Work Plane**, does the same from the
    selection: a work plane of the job, a planar face (plus a point and an edge), or a point
