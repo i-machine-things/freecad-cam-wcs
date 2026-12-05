@@ -1582,6 +1582,130 @@ def main():
     ix.OrderOutputBy = order
     doc.recompute()
 
+    # --- the stock: a WCS on its face, and centered on the model, which stays put -------------
+    import Part
+    import Path.Main.Stock as PathStock
+
+    Z = Vector(0, 0, 1)
+    sj, sm = make_job(doc, part, "Stock Job")
+    stock = sj.Stock
+    check(
+        "a new job's stock is FreeCAD's own, from the model's bounding box",
+        PathStock.StockType.FromStock(stock) == PathStock.StockType.FromBase,
+    )
+    for name, value in (("ExtXneg", 2), ("ExtXpos", 6), ("ExtYneg", 1), ("ExtYpos", 3), ("ExtZneg", 0), ("ExtZpos", 4)):
+        setattr(stock, name, value)
+    doc.recompute()
+    sb = stock.Shape.BoundBox
+    top = face_at(stock, sb.ZMax)
+    job, on_stock, created = model.wcs_from_selection(doc, [Sel(stock, [top])])
+    doc.recompute()
+    check(
+        "a face of a job's stock makes that job's WCS, the job found by its stock among several",
+        job == sj and created and model.wcs_of(sj) == on_stock,
+        job.Label,
+    )
+    centre = stock.Shape.getElement(top).CenterOfMass
+    check(
+        "attached to the stock's face, its origin the face's centre, its Z up",
+        on_stock.AttachmentSupport[0][0] == stock
+        and on_stock.MapMode == "FlatFace"
+        and (on_stock.Placement.Base - centre).Length < 1e-6
+        and on_stock.Placement.Rotation.multVec(Z).isEqual(Z, 1e-9),
+        str(on_stock.Placement),
+    )
+    corner = Vector(sb.XMin, sb.YMin, sb.ZMax)
+    _, at_corner, _ = model.wcs_from_selection(doc, [Sel(stock, [top, vertex_at(stock, corner)])], job=sj)
+    doc.recompute()
+    check(
+        "with a vertex of the stock, its origin is there",
+        (at_corner.Placement.Base - corner).Length < 1e-6 and at_corner.AttachmentSupport[0][0] == stock,
+        str(at_corner.Placement),
+    )
+    other_stock = op1.Stock
+    try:
+        model.wcs_from_selection(doc, [Sel(other_stock, [face_at(other_stock, other_stock.Shape.BoundBox.ZMax)])], job=sj)
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check("another job's stock is refused", "is not part of Stock Job's model or stock" in message, message)
+    _, side = model.plane_from_selection(doc, [Sel(stock, [faces_facing(stock, Vector(1, 0, 0))[0]])], job=sj)
+    check(
+        "a new plane from the selection takes a face of the stock too",
+        side.Placement.Rotation.multVec(Z).isEqual(Vector(1, 0, 0), 1e-6),
+        str(side.Placement),
+    )
+
+    model_at = Placement(sm.Placement)
+    middle = PathStock.shapeBoundBox(sj.Model.Group).Center
+    model.center_stock(sj, xy=True)
+    c = stock.Shape.BoundBox.Center
+    extents = [getattr(stock, n).Value for n in ("ExtXneg", "ExtXpos", "ExtYneg", "ExtYpos", "ExtZneg", "ExtZpos")]
+    check(
+        "Center Stock XY on Model: the stock's middle is the model's in X and Y, its Z left alone",
+        abs(c.x - middle.x) < 1e-6 and abs(c.y - middle.y) < 1e-6 and abs(stock.Shape.BoundBox.ZMax - sb.ZMax) < 1e-6,
+        str(c),
+    )
+    check(
+        "the stock keeps its size: each side's extent becomes their average (4, 4 / 2, 2), Z's stay 0 and 4",
+        all(abs(a - b) < 1e-9 for a, b in zip(extents, (4, 4, 2, 2, 0, 4))),
+        str(extents),
+    )
+    check("the model does not move", sm.Placement.isSame(model_at, 1e-9), str(sm.Placement))
+    moved_corner = corner + Vector(-2, -1, 0)
+    check(
+        "a WCS on the stock's face goes with it",
+        (at_corner.Placement.Base - moved_corner).Length < 1e-6,
+        str(at_corner.Placement.Base),
+    )
+    model.center_stock(sj)
+    c = stock.Shape.BoundBox.Center
+    check(
+        "Center Stock XYZ on Model: centered in Z too (2, 2); the WCS on its top goes down with it",
+        (c - middle).Length < 1e-6
+        and abs(stock.ExtZneg.Value - 2) < 1e-9
+        and abs(stock.ExtZpos.Value - 2) < 1e-9
+        and (at_corner.Placement.Base - (moved_corner - Vector(0, 0, 2))).Length < 1e-6
+        and sm.Placement.isSame(model_at, 1e-9),
+        "%s %s" % (c, at_corner.Placement.Base),
+    )
+    check("centered already, it stays", model.center_stock(sj).Length < 1e-9)
+
+    bj, bm = make_job(doc, part, "Box Job")
+    old = bj.Stock
+    box = PathStock.CreateBox(bj, extent=Vector(150, 100, 40), placement=Placement(Vector(-60, 20, -3), Rotation()))
+    bj.Stock = box
+    doc.removeObject(old.Name)
+    doc.recompute()
+    box_model = Placement(bm.Placement)
+    model.center_stock(bj)
+    c, middle = box.Shape.BoundBox.Center, PathStock.shapeBoundBox(bj.Model.Group).Center
+    check(
+        "a box stock is moved onto the model's middle, its size kept, the model left where it is",
+        (c - middle).Length < 1e-6
+        and (box.Length.Value, box.Width.Value, box.Height.Value) == (150, 100, 40)
+        and bm.Placement.isSame(box_model, 1e-9),
+        "%s %s" % (c, middle),
+    )
+
+    class InProcessStock:  # the In-process Stock add-on's feature, by its class name
+        def execute(self, obj):
+            pass
+
+    ips = doc.addObject("Part::FeaturePython", "FakeInProcessStock")
+    ips.Proxy = InProcessStock()
+    ips.Shape = Part.makeBox(10, 10, 10)
+    bj.Stock = ips
+    try:
+        model.center_stock(bj)
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check("an In-process Stock is refused: it is where the job before left the material", "In-process Stock" in message, message)
+    bj.Stock = box
+    doc.removeObject(ips.Name)  # its class is this file's: not saved below
+    doc.recompute()
+
     # --- saved and opened again --------------------------------------------------------------
     path = os.path.join(OUT, "cam_wcs_test.FCStd")
     doc.saveAs(path)

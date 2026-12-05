@@ -26,6 +26,7 @@ definitions and post-processors. This is what changes:
 | A 4th-axis index with no rotation strategy declared, each work offset holding the rotary's position | Refused. | One line per index, `G0 G55 B0.000`, each face cut from its own zero. |
 | The index angle of a single rotary axis (DWO) | FreeCAD's solver can pick the half turn that faces the plane away from the tool. A face pointing straight down, as for flipping the part, posts as `B0.000`: the table stays level and the tool cuts down through the part. | Checked: the angle that turns the face up to the tool is put in (a half turn for that face), or the post is refused. |
 | A new work plane | Hidden when it is made. | Shown. |
+| Centering the stock and the model | **Center XYZ in Stock** and **Center XY in Stock** move the selected model into the stock. With the stock picked, they are off. | With the **Selection Target** on **Stock**, they center the stock on the model instead. The model stays where it is. |
 
 A job without a WCS is posted exactly as FreeCAD posts it.
 
@@ -37,6 +38,16 @@ A job without a WCS is posted exactly as FreeCAD posts it.
    boss: its round edge (the circle's centre) or its wall (where its axis meets the face). Then
    click **New from Selection**. You can also pick one of the job's existing work planes from
    the list.
+
+   For Z0 on top of the stock, set **Selection Target** to **Stock** and select the stock's top
+   face instead, and a corner of it for the origin if you like. That WCS is attached to the
+   face, so it stays on top when the stock gets taller or shorter.
+   To center the stock on the part first, use **Center Stock XYZ on Model** or **Center Stock
+   XY on Model**: with the target on Stock, they replace FreeCAD's **Center in Stock** buttons.
+   They move the stock and leave the part where it is. A stock made from the model's bounding
+   box keeps its size: the extents on each side of the model become their average. A WCS on
+   the stock moves with it, corner and all. An In-process Stock is not moved: it is where the job before left
+   the material.
 
    ![The WCS row in the Job editor](docs/images/wcs-row.png)
 
@@ -57,7 +68,7 @@ A job without a WCS is posted exactly as FreeCAD posts it.
 
 - A job's WCS is one of its own work planes, made with FreeCAD's **Work Plane** feature (here
   or with CAM > Work Plane). Its origin is program zero, its +Z the machine's Z and its X the
-  machine's X.
+  machine's X. Made on a face of the model or of the job's stock, it is attached to that face.
 - An operation's **Work Plane** is its tool plane. An operation on the WCS, or on a work plane
   parallel to it, is 3-axis work and posts from **its own plane's origin**. On the WCS that is
   the WCS origin. Another parallel plane, such as a second vise, needs a **Fixture** of its own
@@ -285,7 +296,7 @@ The scripts:
 - `tests/run_post_tests.sh [FreeCADCmd]` runs every post-processor FreeCAD 26.3 ships, on jobs
   with and without a WCS: the current ones posted for a machine (`export2()`) and without one
   (`export()`), the legacy ones the one way they post, `export()`.
-- `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor's WCS row and Workplan
+- `tests/run_gui_test.sh [FreeCAD]` tests the WCS button, the Job editor's WCS row, Center buttons and Workplan
   tab, and the simulator. FreeCAD's window opens on your screen; the test answers its own
   dialogs.
 - `[SHOW=1] [INPROCESS_STOCK=dir] docs/make_screenshots.sh [FreeCAD]` remakes the pictures in
