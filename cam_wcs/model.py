@@ -1023,12 +1023,15 @@ def wcs_from_selection(doc, selection, job=None):
         face = base.Shape.getElement(sub)
         if not PathUtil.isPlanarFace(face):
             raise Refusal("%s.%s is not planar: a WCS needs a planar face." % (obj.Label, sub))
+    held = face_source(job, points[0][0]) if points else None  # the origin's: this job's too
     origin = _point(*points[0], on=face) if points else None
     xdir = None
     if straight:
         obj, name = straight[0]
         xdir = _edge_direction(obj.Shape.getElement(name), origin)
-    plane = create_wcs(job, base, sub, origin, xdir)
+    stock = getattr(job, "Stock", None)
+    on_stock = stock if base is None and held is not None and held == stock else None
+    plane = create_wcs(job, base, sub, origin, xdir, on=on_stock)
     return job, plane, True
 
 
@@ -1128,6 +1131,7 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
             raise Refusal("%s.%s is not planar: a work plane needs a planar face." % (obj.Label, sub))
     origin = None
     if points:  # with no face, a hole's or boss's rim the tool comes to along the WCS's Z
+        face_source(job, points[0][0])  # this job's model or stock, as the face
         origin = _point(*points[0], on=face, up=frame.Rotation.multVec(Z))
     elif planes:
         origin = FreeCAD.Vector(planes[0].Placement.Base)
@@ -1222,11 +1226,12 @@ def _unique_label(doc, stem):
     return label
 
 
-def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
+def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None, on=None):
     """A new work plane of job (FreeCAD's own: Path.Main.Workplane.createWorkplane), made its
     WCS. On base's planar face sub (base: the job's model, or its stock), origin at the face's
-    centre unless origin (a point) is given; else parallel to the document's XY at origin. xdir
-    turns its X about its Z."""
+    centre unless origin (a point) is given; else parallel to the document's XY at origin,
+    attached to the model, or to on (the job's stock, for a vertex of it) so it goes with that.
+    xdir turns its X about its Z."""
     import Path.Main.Workplane as PathWorkplane
 
     doc = job.Document
@@ -1235,9 +1240,13 @@ def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
         rotation = FreeCAD.Rotation()
         if xdir is not None:
             rotation = FreeCAD.Rotation(Z, _angle_in(FreeCAD.Placement(), xdir))
-        plane = PathWorkplane.createWorkplane(
-            job, label=label, placement=FreeCAD.Placement(origin or FreeCAD.Vector(), rotation)
-        )
+        placement = FreeCAD.Placement(origin or FreeCAD.Vector(), rotation)
+        plane = PathWorkplane.createWorkplane(job, label=label, placement=placement)
+        if on is not None:
+            plane.AttachmentSupport = [(on, "")]
+            plane.MapMode = "ObjectXY"
+            plane.AttachmentOffset = on.Placement.inverse().multiply(placement)
+            doc.recompute()
     else:
         if PathWorkplane.resolveToJobModel(job, base) is not None:
             plane = PathWorkplane.createWorkplane(job, base, sub, label=label)

@@ -1622,7 +1622,31 @@ def main():
         (at_corner.Placement.Base - corner).Length < 1e-6 and at_corner.AttachmentSupport[0][0] == stock,
         str(at_corner.Placement),
     )
+    far = Vector(sb.XMax, sb.YMax, sb.ZMax)
+    _, by_vertex, _ = model.wcs_from_selection(doc, [Sel(stock, [vertex_at(stock, far)])], job=sj)
+    doc.recompute()
+    check(
+        "a vertex of the stock alone: a WCS there, parallel to the document's XY, attached to the stock",
+        (by_vertex.Placement.Base - far).Length < 1e-6
+        and by_vertex.AttachmentSupport[0][0] == stock
+        and by_vertex.MapMode == "ObjectXY"
+        and model.wcs_of(sj) == by_vertex,
+        str(by_vertex.Placement),
+    )
     other_stock = op1.Stock
+    ob = other_stock.Shape.BoundBox
+    foreign = vertex_at(other_stock, Vector(ob.XMin, ob.YMin, ob.ZMax))
+    for what, make in (("the WCS", model.wcs_from_selection), ("a new plane", model.plane_from_selection)):
+        try:
+            make(doc, [Sel(stock, [top]), Sel(other_stock, [foreign])], job=sj)
+            message = ""
+        except model.Refusal as e:
+            message = str(e)
+        check(
+            "%s from this job's stock face with another job's stock vertex for the origin is refused" % what,
+            "is not part of Stock Job's model or stock" in message,
+            message,
+        )
     try:
         model.wcs_from_selection(doc, [Sel(other_stock, [face_at(other_stock, other_stock.Shape.BoundBox.ZMax)])], job=sj)
         message = ""
@@ -1654,9 +1678,10 @@ def main():
     check("the model does not move", sm.Placement.isSame(model_at, 1e-9), str(sm.Placement))
     moved_corner = corner + Vector(-2, -1, 0)
     check(
-        "a WCS on the stock's face goes with it",
-        (at_corner.Placement.Base - moved_corner).Length < 1e-6,
-        str(at_corner.Placement.Base),
+        "a WCS on the stock's face goes with it, and one on a vertex of it",
+        (at_corner.Placement.Base - moved_corner).Length < 1e-6
+        and (by_vertex.Placement.Base - (far + Vector(-2, -1, 0))).Length < 1e-6,
+        "%s %s" % (at_corner.Placement.Base, by_vertex.Placement.Base),
     )
     model.center_stock(sj)
     c = stock.Shape.BoundBox.Center
@@ -1666,6 +1691,7 @@ def main():
         and abs(stock.ExtZneg.Value - 2) < 1e-9
         and abs(stock.ExtZpos.Value - 2) < 1e-9
         and (at_corner.Placement.Base - (moved_corner - Vector(0, 0, 2))).Length < 1e-6
+        and (by_vertex.Placement.Base - (far + Vector(-2, -1, -2))).Length < 1e-6
         and sm.Placement.isSame(model_at, 1e-9),
         "%s %s" % (c, at_corner.Placement.Base),
     )
