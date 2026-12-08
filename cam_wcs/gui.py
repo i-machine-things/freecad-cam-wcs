@@ -46,7 +46,7 @@ class SetWcs:
             "MenuText": "WCS",
             "ToolTip": (
                 "Set the job's WCS (work coordinate system) without moving the part.\n"
-                "Select a work plane of the job, or a planar face of its model\n"
+                "Select a work plane of the job, or a planar face of its model or stock\n"
                 "(plus a vertex for the origin and an edge for X), or a vertex alone."
             ),
         }
@@ -118,7 +118,7 @@ class JobEditorRow:
         self.create = QtGui.QPushButton("New from Selection")
         self.create.setObjectName("camWcsCreate")
         self.create.setToolTip(
-            "A new work plane on the selected planar face, made the WCS.\n"
+            "A new work plane on the selected planar face of the model or stock, made the WCS.\n"
             "Also select a point for the origin (a vertex, or a hole or boss: its round edge or\n"
             "face) and an edge for the X direction, or a point alone for a WCS parallel to the\n"
             "document's XY there."
@@ -454,6 +454,59 @@ class WorkplanPlanes:
         FreeCADGui.Selection.clearSelection()
 
 
+CENTER_BUTTONS = (("centerInStock", False), ("centerInStockXY", True))
+
+
+def _stock_target(panel):
+    """Whether the Job editor's Selection Target is the stock."""
+    button = getattr(panel.form, "pickTargetStock", None)
+    return button is not None and button.isChecked()
+
+
+def center_buttons(panel):
+    """With the Selection Target on Stock, the Center buttons center the stock on the model,
+    which stays where it is. On Model they are FreeCAD's own: they move the selected model."""
+    on_stock = _stock_target(panel)
+    job = panel.obj
+    for name, xy in CENTER_BUTTONS:
+        button = getattr(panel.form, name, None)
+        if button is None:
+            continue
+        if button.property("camWcsText") is None:
+            button.setProperty("camWcsText", button.text())
+            button.setProperty("camWcsTip", button.toolTip())
+        if on_stock:
+            button.setText("Center Stock XY on Model" if xy else "Center Stock XYZ on Model")
+            button.setToolTip(
+                "Moves the stock so it is centered on the model in X and Y; Z is unchanged.\n"
+                "The model does not move."
+                if xy
+                else "Moves the stock so it is centered on the model in X, Y and Z.\nThe model does not move."
+            )
+            button.setEnabled(job.Stock is not None and bool(job.Model.Group))
+        else:
+            button.setText(button.property("camWcsText"))
+            button.setToolTip(button.property("camWcsTip"))
+
+
+def center_stock(panel, xy):
+    """The Center button with the Selection Target on Stock (center_buttons)."""
+    import Path.Main.Stock as PathStock
+
+    row = getattr(panel, "_camWcsRow", None)
+    try:
+        model.center_stock(panel.obj, xy)
+    except model.Refusal as e:
+        if row is not None:
+            problem(row.status, str(e))
+        return
+    if row is not None:
+        problem(row.status)
+    edit = getattr(panel, "stockEdit", None)
+    if edit is not None and PathStock.StockType.FromStock(panel.obj.Stock) == PathStock.StockType.FromBase:
+        edit.setFields(panel.obj)  # its extents, so OK does not write the old ones back
+
+
 @hooks.hook("Path.Main.Gui.Job")
 def _job_editor(m):
     def setup(original):
@@ -476,8 +529,38 @@ def _job_editor(m):
 
         return setFields
 
+    def centering(xy):
+        def make(original):
+            def center(self, *args):
+                if not _stock_target(self):
+                    return original(self, *args)
+                return center_stock(self, xy)
+
+            return center
+
+        return make
+
+    def after(original):
+        def run(self, *args):
+            result = original(self, *args)
+            center_buttons(self)
+            return result
+
+        return run
+
+    def target(original):
+        def togglePickTarget(self, modelTarget):
+            original(self, modelTarget)
+            self.updateSelection()  # FreeCAD's buttons for the new target, then the Center ones
+
+        return togglePickTarget
+
     hooks.replaced(m.TaskPanel, "setupUi", setup)
     hooks.replaced(m.TaskPanel, "setFields", fields)
+    hooks.replaced(m.TaskPanel, "alignCenterInStock", centering(False))
+    hooks.replaced(m.TaskPanel, "alignCenterInStockXY", centering(True))
+    hooks.replaced(m.TaskPanel, "updateSelection", after)
+    hooks.replaced(m.TaskPanel, "togglePickTarget", target)
 
 
 # --- the CAM Simulator ---------------------------------------------------------------------

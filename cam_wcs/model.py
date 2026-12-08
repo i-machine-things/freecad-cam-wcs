@@ -30,8 +30,8 @@ Z = FreeCAD.Vector(0, 0, 1)
 TILT_TOLERANCE = 1e-6  # as FreeCAD's own test for a tilted work plane
 ORIGIN_TOLERANCE = 1e-4  # mm: plane origins closer than this are one origin
 HOWTO = (
-    "Select a work plane of the job, or a planar face of its model (plus a point for the "
-    "origin, a vertex or a hole or boss (its round edge or face), and an edge for the X "
+    "Select a work plane of the job, or a planar face of its model or stock (plus a point for "
+    "the origin, a vertex or a hole or boss (its round edge or face), and an edge for the X "
     "direction, if you like), or a point alone for a WCS parallel to the document's XY there."
 )
 
@@ -983,8 +983,8 @@ def wcs_from_selection(doc, selection, job=None):
     selection is FreeCADGui.Selection.getSelectionEx() or a list of objects with .Object
     and .SubElementNames. It may hold:
       - one work plane of a job: that plane becomes the job's WCS;
-      - a planar face of the job's model, plus at most one point (the origin) and one
-        straight edge (the X direction): a new work plane on the face;
+      - a planar face of the job's model or stock, plus at most one point (the origin) and
+        one straight edge (the X direction): a new work plane on the face, which it follows;
       - a point alone (and an edge, if you like): a new work plane parallel to the document's
         XY at that point.
     A point is a vertex, or a hole or boss: its round edge or face (_point).
@@ -1017,25 +1017,26 @@ def wcs_from_selection(doc, selection, job=None):
     base = sub = face = None
     if planar:
         obj, sub = planar[0]
-        base = to_job_model(job, obj)
-        if base is None:
-            raise Refusal("%s is not part of %s's model." % (obj.Label, job.Label))
+        base = face_source(job, obj)
         import Path.Base.Util as PathUtil
 
         face = base.Shape.getElement(sub)
         if not PathUtil.isPlanarFace(face):
             raise Refusal("%s.%s is not planar: a WCS needs a planar face." % (obj.Label, sub))
+    held = face_source(job, points[0][0]) if points else None  # the origin's: this job's too
     origin = _point(*points[0], on=face) if points else None
     xdir = None
     if straight:
         obj, name = straight[0]
         xdir = _edge_direction(obj.Shape.getElement(name), origin)
-    plane = create_wcs(job, base, sub, origin, xdir)
+    stock = getattr(job, "Stock", None)
+    on_stock = stock if base is None and held is not None and held == stock else None
+    plane = create_wcs(job, base, sub, origin, xdir, on=on_stock)
     return job, plane, True
 
 
 PLANE_HOWTO = (
-    "Select a planar face of the job's model (plus a point for the origin, a vertex, a hole or "
+    "Select a planar face of the job's model or stock (plus a point for the origin, a vertex, a hole or "
     "boss (its round edge or face) or a work plane such as the WCS, and an edge for the X "
     "direction, if you like), or a point alone for a plane parallel to the WCS there."
 )
@@ -1084,8 +1085,8 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
 
     selection is FreeCADGui.Selection.getSelectionEx() or a list of objects with .Object
     and .SubElementNames. It may hold:
-      - a planar face of the job's model, plus at most one point for the origin and one
-        straight edge (the X direction): a plane on the face, its Z the face's normal, its X
+      - a planar face of the job's model or stock, plus at most one point for the origin and
+        one straight edge (the X direction): a plane on the face, its Z the face's normal, its X
         the edge's (pointing away from the origin picked), else the WCS's X after the WCS is
         turned the shortest way to face the tool to that face (_shortest_turn);
       - a point alone (and an edge, if you like): a plane parallel to the WCS at that point,
@@ -1122,9 +1123,7 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
     face = None
     if planar:
         obj, sub = planar[0]
-        base = to_job_model(job, obj)
-        if base is None:
-            raise Refusal("%s is not part of %s's model." % (obj.Label, job.Label))
+        base = face_source(job, obj)
         import Path.Base.Util as PathUtil
 
         face = base.Shape.getElement(sub)
@@ -1132,6 +1131,7 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
             raise Refusal("%s.%s is not planar: a work plane needs a planar face." % (obj.Label, sub))
     origin = None
     if points:  # with no face, a hole's or boss's rim the tool comes to along the WCS's Z
+        face_source(job, points[0][0])  # this job's model or stock, as the face
         origin = _point(*points[0], on=face, up=frame.Rotation.multVec(Z))
     elif planes:
         origin = FreeCAD.Vector(planes[0].Placement.Base)
@@ -1158,6 +1158,9 @@ def plane_from_selection(doc, selection, job=None, at_wcs=False):
 def _job_for(jobs, obj):
     if len(jobs) == 1:
         return jobs[0]
+    owners = [j for j in jobs if getattr(j, "Stock", None) == obj]
+    if len(owners) == 1:
+        return owners[0]
     owners = [j for j in jobs if obj in (getattr(j.Model, "Group", []) or [])]
     if len(owners) == 1:
         return owners[0]
@@ -1170,6 +1173,17 @@ def _job_for(jobs, obj):
         "%s is in more than one job's model: select the job in the tree as well, or set the "
         "WCS from the job's editor (Setup > Layout)." % obj.Label
     )
+
+
+def face_source(job, obj):
+    """What a face picked on obj is taken from: job's own model for obj (to_job_model), or
+    job's stock, picked itself."""
+    base = to_job_model(job, obj)
+    if base is None and obj is not None and obj == getattr(job, "Stock", None):
+        base = obj
+    if base is None:
+        raise Refusal("%s is not part of %s's model or stock." % (obj.Label, job.Label))
+    return base
 
 
 def to_job_model(job, obj):
@@ -1212,10 +1226,12 @@ def _unique_label(doc, stem):
     return label
 
 
-def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
+def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None, on=None):
     """A new work plane of job (FreeCAD's own: Path.Main.Workplane.createWorkplane), made its
-    WCS. On base's planar face sub, origin at the face's centre unless origin (a point) is
-    given; else parallel to the document's XY at origin. xdir turns its X about its Z."""
+    WCS. On base's planar face sub (base: the job's model, or its stock), origin at the face's
+    centre unless origin (a point) is given; else parallel to the document's XY at origin,
+    attached to the model, or to on (the job's stock, for a vertex of it) so it goes with that.
+    xdir turns its X about its Z."""
     import Path.Main.Workplane as PathWorkplane
 
     doc = job.Document
@@ -1224,11 +1240,18 @@ def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
         rotation = FreeCAD.Rotation()
         if xdir is not None:
             rotation = FreeCAD.Rotation(Z, _angle_in(FreeCAD.Placement(), xdir))
-        plane = PathWorkplane.createWorkplane(
-            job, label=label, placement=FreeCAD.Placement(origin or FreeCAD.Vector(), rotation)
-        )
+        placement = FreeCAD.Placement(origin or FreeCAD.Vector(), rotation)
+        plane = PathWorkplane.createWorkplane(job, label=label, placement=placement)
+        if on is not None:
+            plane.AttachmentSupport = [(on, "")]
+            plane.MapMode = "ObjectXY"
+            plane.AttachmentOffset = on.Placement.inverse().multiply(placement)
+            doc.recompute()
     else:
-        plane = PathWorkplane.createWorkplane(job, base, sub, label=label)
+        if PathWorkplane.resolveToJobModel(job, base) is not None:
+            plane = PathWorkplane.createWorkplane(job, base, sub, label=label)
+        else:
+            plane = _on_stock_face(job, base, sub, label)
         if origin is not None or xdir is not None:
             frame = plane.Placement.multiply(plane.AttachmentOffset.inverse())
             offset = FreeCAD.Placement(plane.AttachmentOffset)
@@ -1244,6 +1267,106 @@ def create_wcs(job, base=None, sub=None, origin=None, xdir=None, label=None):
             doc.recompute()
     set_wcs(job, plane)
     return plane
+
+
+def _on_stock_face(job, stock, sub, label):
+    """A new work plane of job on its stock's face sub, as FreeCAD's createWorkplane puts one on
+    a face of the model (FreeCAD's own would also warn that the stock is not the model):
+    attached to the face, so it follows the stock, its origin the face's centre."""
+    import Path.Main.Workplane as PathWorkplane
+
+    plane = PathWorkplane.createWorkplane(job, label=label)
+    plane.AttachmentSupport = [(stock, sub)]
+    plane.MapMode = "FlatFace"
+    plane.AttachmentOffset = FreeCAD.Placement()
+    job.Document.recompute()
+    centre = stock.Shape.getElement(sub).CenterOfMass
+    plane.AttachmentOffset = FreeCAD.Placement(plane.Placement.inverse().multVec(centre), FreeCAD.Rotation())
+    job.Document.recompute()
+    return plane
+
+
+def in_process_stock(stock):
+    """Whether stock is an In-process Stock (the add-on's), itself or through clones of one
+    (the job's clone of a Draft clone of it, say): where an earlier job left the material."""
+    seen, todo = set(), [stock]
+    while todo:
+        obj = todo.pop()
+        if obj is None or obj.Name in seen:
+            continue
+        seen.add(obj.Name)
+        if type(getattr(obj, "Proxy", None)).__name__ == "InProcessStock":
+            return True
+        todo.extend(getattr(obj, "Objects", None) or [])
+    return False
+
+
+def center_stock(job, xy=False):
+    """Move job's stock so its middle is the middle of the job's model, in X, Y and Z, or in X
+    and Y only with xy; the model does not move. FreeCAD's own stock from the model's bounding
+    box keeps its size: the extents on each side become their average, so the Job editor still
+    shows what is around the model. Any other stock is moved. The job's work planes on the
+    stock (a WCS on its top face) move with it: a plane on a face follows it only across the
+    face. An In-process Stock is refused: it is where an earlier job left the material.
+    Returns the distance moved (a Vector)."""
+    import Path.Main.Stock as PathStock
+
+    stock = getattr(job, "Stock", None)
+    models = list(getattr(getattr(job, "Model", None), "Group", None) or [])
+    if stock is None:
+        raise Refusal("%s has no stock to center." % job.Label)
+    if not models:
+        raise Refusal("%s has no model to center the stock on." % job.Label)
+    if in_process_stock(stock):
+        raise Refusal(
+            "%s is an In-process Stock: it is where the job before left the material, so it "
+            "is not moved." % stock.Label
+        )
+    middle = PathStock.shapeBoundBox(models).Center
+    by = middle - stock.Shape.BoundBox.Center
+    if xy:
+        by.z = 0
+    if by.Length < 1e-9:
+        return by
+    axes = "XY" if xy else "XYZ"
+    was = stock.Shape.BoundBox.Center
+    carried = [
+        (plane, FreeCAD.Placement(plane.Placement))
+        for plane in workplanes_of(job)
+        if any(ref[0] == stock for ref in (getattr(plane, "AttachmentSupport", None) or []))
+    ]
+    before = FreeCAD.Placement(stock.Placement)
+    extents = [n for n in ("Ext%s%s" % (a, side) for a in "XYZ" for side in ("neg", "pos")) if hasattr(stock, n)]
+    sizes = {n: getattr(stock, n).Value for n in extents}
+    kind = PathStock.StockType.FromStock(stock)
+    if kind == PathStock.StockType.FromBase and before.Rotation.isIdentity():
+        corner = PathStock.shapeBoundBox(models)
+        base = FreeCAD.Vector(before.Base)
+        for axis in axes:
+            neg, pos = "Ext%sneg" % axis, "Ext%spos" % axis
+            half = (getattr(stock, neg).Value + getattr(stock, pos).Value) / 2
+            setattr(stock, neg, half)
+            setattr(stock, pos, half)
+            setattr(base, axis.lower(), getattr(corner, "%sMin" % axis))
+        stock.Placement = FreeCAD.Placement(base, before.Rotation)
+    else:
+        stock.Placement = FreeCAD.Placement(before.Base + by, before.Rotation)
+    job.Document.recompute()
+    off = middle - stock.Shape.BoundBox.Center
+    if any(abs(getattr(off, axis.lower())) > 1e-6 for axis in axes):
+        for name, value in sizes.items():
+            setattr(stock, name, value)
+        stock.Placement = before
+        job.Document.recompute()
+        raise Refusal("%s did not move when its placement changed, so it cannot be centered." % stock.Label)
+    moved = stock.Shape.BoundBox.Center - was
+    for plane, placement in carried:
+        frame = plane.Placement.multiply(plane.AttachmentOffset.inverse())
+        want = FreeCAD.Placement(placement.Base + moved, placement.Rotation)
+        plane.AttachmentOffset = frame.inverse().multiply(want)
+    if carried:
+        job.Document.recompute()
+    return moved
 
 
 def _angle_in(frame, direction):

@@ -538,6 +538,90 @@ def main():
     FreeCADGui.Control.closeDialog()
     settle(10)
 
+    # the stock: Center buttons on the Stock target center it on the model; a WCS on its face
+    from common import make_job
+
+    sj, sm = make_job(doc, part, "Stock Job")
+    stock = sj.Stock
+    for name, value in (("ExtXneg", 2), ("ExtXpos", 6), ("ExtYneg", 1), ("ExtYpos", 3), ("ExtZneg", 0), ("ExtZpos", 4)):
+        setattr(stock, name, value)
+    doc.recompute()
+    model_at = FreeCAD.Placement(sm.Placement)
+    FreeCADGui.Selection.clearSelection()
+    FreeCADGui.ActiveDocument.setEdit(sj)
+    settle(30)
+    panel = sj.ViewObject.Proxy.taskPanel
+    form = panel.form
+    for tabs in form.findChildren(QtGui.QTabWidget) + ([form] if isinstance(form, QtGui.QTabWidget) else []):
+        for i in range(tabs.count()):
+            if tabs.widget(i).objectName() == "tabSetup":
+                tabs.setCurrentIndex(i)
+    settle(10)
+    vanilla = (form.centerInStock.text(), form.centerInStockXY.text())
+    check("on the Model target the Center buttons are FreeCAD's own", vanilla == ("Center XYZ in Stock", "Center XY in Stock"), str(vanilla))
+    form.pickTargetStock.click()
+    settle(10)
+    check(
+        "on the Stock target they center the stock on the model, with nothing selected",
+        form.centerInStock.text() == "Center Stock XYZ on Model"
+        and form.centerInStockXY.text() == "Center Stock XY on Model"
+        and form.centerInStock.isEnabled()
+        and form.centerInStockXY.isEnabled(),
+        "%s / %s" % (form.centerInStock.text(), form.centerInStockXY.text()),
+    )
+    FreeCADGui.Selection.addSelection(doc.Name, stock.Name, model_face(stock, stock.Shape.BoundBox.ZMax))
+    settle(5)
+    check("and with the stock selected", form.centerInStock.isEnabled() and form.centerInStockXY.isEnabled())
+    shot(form.modelAlignGroup, "center-stock.png")
+    FreeCADGui.Selection.clearSelection()
+    form.centerInStockXY.click()
+    settle(10)
+    middle = sm.Shape.BoundBox.Center
+    c = stock.Shape.BoundBox.Center
+    shown = [form.findChild(QtGui.QWidget, "stockExt%s" % n).property("rawValue") for n in ("Xneg", "Xpos", "Yneg", "Ypos")]
+    check(
+        "Center Stock XY on Model centers it in X and Y, the model stays, the editor shows the even extents",
+        abs(c.x - middle.x) < 1e-6
+        and abs(c.y - middle.y) < 1e-6
+        and sm.Placement.isSame(model_at, 1e-9)
+        and all(abs(a - b) < 1e-9 for a, b in zip(shown, (4, 4, 2, 2))),
+        "%s %s" % (c, shown),
+    )
+    form.centerInStock.click()
+    settle(10)
+    c = stock.Shape.BoundBox.Center
+    check("Center Stock XYZ on Model centers it in Z too", (c - middle).Length < 1e-6 and sm.Placement.isSame(model_at, 1e-9), str(c))
+    top = stock.Shape.BoundBox.ZMax
+    FreeCADGui.Selection.addSelection(doc.Name, stock.Name, model_face(stock, top))
+    row = panel._camWcsRow
+    row.create.click()
+    settle(20)
+    on_stock = model.wcs_of(sj)
+    check(
+        "New from Selection takes a face of the stock: the WCS on it, attached to it",
+        on_stock is not None
+        and on_stock.AttachmentSupport[0][0] == stock
+        and abs(on_stock.Placement.Base.z - top) < 1e-6
+        and row.status.isHidden(),
+        row.status.text(),
+    )
+    form.pickTargetModel.click()
+    settle(10)
+    check(
+        "back on the Model target, FreeCAD's own buttons again",
+        (form.centerInStock.text(), form.centerInStockXY.text()) == vanilla,
+    )
+    panel.accept()
+    settle(20)
+    extents = [getattr(stock, n).Value for n in ("ExtXneg", "ExtXpos", "ExtYneg", "ExtYpos", "ExtZneg", "ExtZpos")]
+    check(
+        "OK keeps the centered stock and its WCS; the model never moved",
+        all(abs(a - b) < 1e-9 for a, b in zip(extents, (4, 4, 2, 2, 2, 2)))
+        and model.wcs_of(sj) == on_stock
+        and sm.Placement.isSame(model_at, 1e-9),
+        str(extents),
+    )
+
 
 timer = QtCore.QTimer()
 timer.timeout.connect(watchdog)
