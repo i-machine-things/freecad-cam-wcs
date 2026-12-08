@@ -1728,8 +1728,21 @@ def main():
     except model.Refusal as e:
         message = str(e)
     check("an In-process Stock is refused: it is where the job before left the material", "In-process Stock" in message, message)
+    import Draft
+
+    ips_clone = Draft.make_clone(ips)
+    ips_clone2 = Draft.make_clone(ips_clone)  # a Draft clone of it picked as an existing solid: cloned again
+    doc.recompute()
+    bj.Stock = ips_clone2
+    try:
+        model.center_stock(bj)
+        message = ""
+    except model.Refusal as e:
+        message = str(e)
+    check("and so is a clone of a clone of one", "In-process Stock" in message, message)
     bj.Stock = box
-    doc.removeObject(ips.Name)  # its class is this file's: not saved below
+    for o in (ips_clone2, ips_clone, ips):  # its class is this file's: not saved below
+        doc.removeObject(o.Name)
     doc.recompute()
 
     # --- saved and opened again --------------------------------------------------------------

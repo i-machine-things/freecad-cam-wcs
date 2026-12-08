@@ -1287,13 +1287,18 @@ def _on_stock_face(job, stock, sub, label):
 
 
 def in_process_stock(stock):
-    """Whether stock is an In-process Stock (the add-on's), itself or as the job's clone of
-    one: where an earlier job left the material."""
-
-    def made_by(obj):
-        return type(getattr(obj, "Proxy", None)).__name__ == "InProcessStock"
-
-    return made_by(stock) or any(made_by(o) for o in (getattr(stock, "Objects", None) or []))
+    """Whether stock is an In-process Stock (the add-on's), itself or through clones of one
+    (the job's clone of a Draft clone of it, say): where an earlier job left the material."""
+    seen, todo = set(), [stock]
+    while todo:
+        obj = todo.pop()
+        if obj is None or obj.Name in seen:
+            continue
+        seen.add(obj.Name)
+        if type(getattr(obj, "Proxy", None)).__name__ == "InProcessStock":
+            return True
+        todo.extend(getattr(obj, "Objects", None) or [])
+    return False
 
 
 def center_stock(job, xy=False):
